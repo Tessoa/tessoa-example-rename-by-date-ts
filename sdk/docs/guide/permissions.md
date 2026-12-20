@@ -12,7 +12,7 @@ manifest.
 |---|---|---|
 | Automatic | Nothing to declare. | Logging, notifications, dialogs, the interface language, the metadata of the selected files (name, size, time, folder or not), the plugin's own storage, pages, describing and releasing kept files, the file and folder pickers, settings, images, tasks, offering a web address (tessoa asks the user every time). |
 | Declared | Listed in `[permissions]`; shown to the user when the plugin is installed. | Reading the files the user hands to the plugin or that the file list shows; renaming the selected files; keeping files, copying, moving, opening and deleting kept files; creating files in a folder the user picks; writing to the clipboard; connecting to the websites the manifest lists. |
-| Consented | Listed in `[permissions]` and confirmed by the user inside tessoa, at installation and again when an update asks for more. | Reserved for later versions: reading a whole folder, changing the content of existing files. |
+| Consented | Declared in `[permissions]` and confirmed by the user inside tessoa. An operation can require a further choice or confirmation. | Interface 0.2.3 adds related files, approved writes, recent documents, location changes, tags and clipboard images. |
 | Official | Not available to third-party plugins. | Native plugins shipped by tessoa itself. |
 
 Consent is given by clicking in tessoa. No command-line tool in this
@@ -32,6 +32,37 @@ author writes down for that test.
 | `files.delete` | `refs.trash` | Move kept files to the recycle bin. tessoa asks the user every time, in its own dialog that names the plugin. |
 | `files.create` | `files.create-file`, `files.create-file-start` | Create new files in a folder the user picked, through tessoa, with undo; never replacing a file. See [files.md](files.md). |
 | `clipboard.write` | `clipboard.write-text` | Put text on the clipboard. |
+
+### Interface 0.2.3
+
+These additions need runner 0.2.4 and tessoa 0.34.0 or later. Check [capabilities.md](capabilities.md)
+before choosing a combination, and see [workspace.md](workspace.md) for call
+semantics, limits and fallbacks. A declaration alone never authorises a file.
+
+| Consented permission | Gates | Scope |
+|---|---|---|
+| `files.read-relative` | `refs.resolve-relative`, `refs.resolve-related` | Resolve named attachments under an approved document's directory. Also declare `files.read-selected`. `refs.resolve-related` asks once for the requested set, while each approved path stays isolated; this never grants directory listing. |
+| `files.write-selected` | `refs.authorize-write`, `refs.write` | Ask for a separate per-file write grant to replace one existing file, then supply `expected-revision` to check. Stop on a conflict. A followed file, an attachment or a temporary handoff reference cannot be replaced. Distinct from `files.create`, which only creates new files. |
+| `files.history` | `recents.record`, `recents.reopen`, `recents.remove`, `recents.clear` | Keep a bounded recent list for this plugin with consent. `recents.record` and `recents.reopen` also require `files.read-selected`; `recents.remove` and `recents.clear` only require `files.history`. Reopening checks identity and grants a temporary read-only reference, unlike `files.keep` which retains a durable reference. |
+| `locations.observe` | `locations.subscribe`, `locations.current` | Observe opaque location identifiers during a subscription. No path, name or file access; distinct from `pages-host.followed`. |
+| `tags.read` | `tags.pick-targets`, `tags.list`, `tags.for-files` | Ask the host for targets and read tags by id. The host handles paths and the clipboard. |
+| `tags.write` | `tags.apply` | Ask to add or remove a particular tag. Check the result for each file. |
+| `clipboard.write-image` | `clipboard.write-image` | Copy a PNG to the clipboard. Separate from `clipboard.write` (text); grants no clipboard reading. |
+
+The following calls reuse existing permissions or need no extra permission:
+
+- `files.read-selected` gates `files.handoff`, `files.expose`, `refs.identity`,
+  `refs.revision`, `refs.watch`, `media.probe` and `media.probe-handle`. For a
+  column handle, `media.probe-handle` needs `files.read-listed` instead.
+- `files.create` gates `files.create-folders`, `files.create-writer`,
+  `files.append-writer`, `files.finish-writer` and `files.cancel-writer`.
+  Exporting or creating a new file gives no right to overwrite an existing one.
+- `host.capabilities`, `files.relative-path`, `files.cancel`,
+  `refs.revoke-write`, `pages-host.pin`, `pages-host.pause-follow`,
+  `pages-host.resume-follow`, `pages-host.open-request`,
+  `pages-host.answer-open`, `web-host.post-binary`, `web-host.prepare-upload`
+  and `web-host.take-binary` need no extra permission. Only the issuing plugin
+  can use its grants, pages and temporary resources.
 
 In the manifest a permission is written as category and item:
 
@@ -65,7 +96,7 @@ lines more appear when they apply:
 
 ## What the plugin never gets
 
-- Paths. The plugin receives handles that are valid for one command or one
+- Absolute paths. The plugin receives handles that are valid for one command or one
   request of a column, and references to the files the user handed to it, as
   numbers.
 - Files it was not given. A handle from an earlier command, or a guessed one,
@@ -95,3 +126,12 @@ Ask for the fewest permissions that work. The examples declare exactly what
 they use, and the tests check it: a Rust example against what its calls
 need, a TypeScript one by taking each permission away and seeing a scenario
 fail.
+
+## File integrations
+
+- `files.read-thumbnail` allows bounded samples for formats listed in `[thumbnail]` after a user selects the provider. A separate worker receives neither a path nor normal file grants.
+- `files.read-folder` allows asking for a local, read-only folder for this session. The folder picker for new files grants no read access.
+- `files.index-folder` also needs `files.read-folder` and a distinct confirmation for each visible metadata scan. Watching a folder has its own prompt.
+- `files.cache` allows asking to store reproducible derived data locally for up to 30 days. Get and put also require `files.read-selected` and current durable file references. Cache data is unencrypted and not exported.
+
+See [file integrations](files.md#file-integrations) for limits, events and fallback behaviour.

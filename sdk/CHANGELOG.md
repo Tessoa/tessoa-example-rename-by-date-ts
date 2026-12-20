@@ -10,6 +10,140 @@ can call or export), Tool (the `tessoa-plugin` command-line tool and the
 runner it tests with) and Kit (the manual, the guides, the reference and the
 examples).
 
+## 0.2.4 (2026-12-20)
+
+Use tessoa 0.34.0 with runner 0.2.4 for the new integrations. Set
+`min-host = "0.34.0"` in plugins that depend on them.
+
+### Interface
+
+- Users can independently choose an in-app opener and a thumbnail
+  renderer per format. Scripts and Rust plugins can render small RGBA
+  images from a bounded sample in an isolated worker.
+- Added revocable local folder reads, change notifications, pausable
+  metadata scans, a quota-limited derived data cache and cooperative
+  task checkpoints. Scenarios can supply synthetic folders and opt
+  into an in-memory cache.
+- Real web tests can open preview-only providers with a sample file.
+
+- Native page and canvas actions now support rebinding, key repeat,
+  release and cancellation. Test a held action with `hold-key`.
+- Web pages can opt a media element into player shortcuts with
+  `tessoa.media.bindKeys`. Preview pages can use `tessoa.preview.setToolbar`
+  and `tessoa.preview.onAction` to show buttons and status in the host.
+
+- Columns may declare `sortable = "tuple"` and return a label with multiple
+  independent sort keys using `sortKeys` or `ColumnValue::sort_keys`.
+- Page scenarios reject desktop-reserved shortcuts and unsupported key names.
+- Web preview providers can decline a single file using `tessoa.preview.unsupported()`.
+
+- 0.2.3 adds workspace interfaces and functions:
+  `host.capabilities`, `files.handoff`, `files.relative-path`, `files.expose`,
+  `files.cancel`, `files.create-folders`, `files.create-writer` /
+  `append-writer` / `finish-writer` / `cancel-writer`, `refs.resolve-relative`
+  / `resolve-related`, `refs.identity`, `refs.revision`, `refs.watch`,
+  `refs.authorize-write` / `write` / `revoke-write`, `pages-host.pin` /
+  `pause-follow` / `resume-follow` / `open-request` / `answer-open`,
+  `web-host.post-binary` / `prepare-upload` / `take-binary`, `recents`,
+  `locations`, `tags`, `media`, `clipboard.write-image` and the export
+  `workspace-events.notify`. Plugins built for 0.2.0, 0.2.1 and 0.2.2 load as
+  before. For workspace calls, both host and
+  runner must confirm `workspace.v1` (`RunnerFeatures` and `WorkspaceReady`).
+
+### Tool
+
+- The runner negotiates `workspace.v1` with the host (`WorkspaceReady`),
+  isolates temporary session references from durable references, enforces
+  permission, worker and render-context checks on workspace calls, and routes
+  `workspace-events.notify` notifications (`location`, `file`, `follow`,
+  `open`, `open-result`).
+- The local test host (`testhost`) simulates `workspace.v1` operations
+  deterministically with `tessoa-sim://` URLs and default-denied relative
+  attachments, returning `unsupported` for in-place writes, streaming writers,
+  clipboard images and tag mutations.
+- The JavaScript engine prelude and TypeScript declarations expose the 0.2.3
+  synchronous host calls, `tessoa.refs.onChanged`, `tessoa.locations.onChanged`,
+  and page callbacks `onOpenRequest`, `onFollowChanged` and `onOpenResult`.
+- `capabilities` and `check` compare a project's required and optional calls
+  with the target environment. `verify-package` checks a package against the
+  expected plugin identity, version and archive digest.
+- On Windows, `shot-web`, `test-web --host real` and `profile` exercise a web
+  page in an isolated host. Reports identify the backend and leave unavailable
+  measurements empty.
+- Commands can match one primary file with companions. The host asks the user
+  to resolve ambiguous selections before a command receives file handles.
+- Open requests have a bounded queue and a 120-second timeout. Pages may
+  accept or decline a request. Closing the page cancels outstanding delivery.
+
+### Kit
+
+- `@tessoa/plugin-sdk/web` adds `tessoa.resources` (`read` up to 8 MiB per
+  Range, `upload` up to 1 MiB per PUT over `window.tessoaHost.resources`),
+  `tessoa.onBinary` with bounded segment reads and receipts, and
+  `tessoa.lifecycle` / `tessoa.onLifecycle` for `tessoa:lifecycle` events.
+- `docs/guide/workspace.md` covers 0.2.3 workspace development, capability
+  probing, fallbacks, temporary references, web binary transfers, permissions,
+  error lifecycles and host boundaries, linked from `docs/guide/web-pages.md`.
+- `examples/workspace-ts` demonstrates capability checks, temporary handoff
+  references, controlled relative attachments and resource cancellation.
+
+## 0.2.3 (2026-12-14)
+
+### Interface
+
+- 0.2.2 adds canvases: `canvas.create`, `canvas.draw` and `canvas.remove`
+  in the world `tessoa-plugin-pages` draw pictures from commands (shapes,
+  paths, text, images, icons, clips) that tessoa paints at the resolution of
+  the screen, in colours of the theme by name, and show them in `image`
+  nodes by number. `hit` commands mark areas with a tooltip and a cursor;
+  what the user does on them reaches the new export `canvas-events.event`,
+  whose answer says whether the page renders again. Plugins built for 0.2.0
+  and 0.2.1 load as before; 0.2.1 and 0.2.2 are now frozen as well.
+
+### Tool
+
+- The runner checks every drawing whole before tessoa sees it and sends
+  canvases only to tessoa 0.33.2 and later; with an older tessoa
+  `canvas.create` and `canvas.draw` answer `unsupported`. Waiting pointer
+  moves, drags and wheel turns of a busy plugin are merged.
+- The Rust SDK has the `canvas` module and `Page::canvas_event`; a script
+  page draws with `tessoa.canvas` and hears events in `onCanvas(state,
+  canvas, event)`.
+- Page scenarios act on canvases with `canvas-event` and check them with
+  `expect-canvas` and `expect-rendered`; `expect-canvas` also checks the
+  tooltips of the hit areas.
+- Column values are computed one file at a time on up to four column
+  workers per plugin, side by side on threads of their own, so a column
+  that reads files keeps the disk busy and a slow disk holds up no other
+  plugin. tessoa 0.33.2 and later shows each value as soon as it is there
+  and drops the files that scrolled away before they start; with an older
+  tessoa the values of a request still come together. A plugin writes its
+  column as before. Each worker keeps variables of its own. A file that
+  crashes a worker or runs out of time shows nothing and the log says why;
+  three in a row stop the column, where one used to.
+- `expect-column` asks the column for one file at a time too, the way
+  tessoa's runner does.
+
+### Kit
+
+- Painters for canvases. TypeScript: `@tessoa/plugin-sdk/canvas` makes a
+  canvas with `canvas()`, draws it with one object per command
+  (`g.rect({ x, y, w, h, fill: "accent" })`), colours by theme name,
+  `"#rrggbb"` or `token(name, opacity)`, paths with `Path`, and shows it
+  with `<CanvasView>`. Rust: `canvas::Canvas` and `canvas::Painter`, one
+  method per command with its options chained
+  (`g.rect(x, y, w, h).fill(token("accent"))`); a `Canvas` removes itself
+  when the page closes. With a tessoa older than 0.33.2 a canvas draws
+  nothing and its node is a line asking for a newer tessoa. `onCanvas` and
+  its events are declared for TypeScript.
+- The guide `docs/guide/canvas.md` and a section of the manual: drawing, the
+  theme's colours, how `fit` places a canvas, hit areas, the events and how
+  tessoa merges them, the right button, the wheel, the keyboard, the limits
+  and the scenarios.
+- Examples: `bar-chart-ts` and `bar-chart-rs`, a chart with tooltips and a
+  selection, the same in both languages; `node-graph-ts`, nodes to drag,
+  zoom and put back.
+
 ## 0.2.2 (2026-12-09)
 
 ### Tool

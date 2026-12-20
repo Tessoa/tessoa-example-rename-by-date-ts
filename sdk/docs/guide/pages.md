@@ -4,8 +4,10 @@ A page is a whole tab, or a section of the sidebar, that a plugin fills: a
 calculator, a shelf of files, a task board, a table of a CSV file. The plugin
 describes what the page shows as a tree of nodes; tessoa draws it with its
 own widgets, in the user's theme, component style, language and scale, and
-tells the plugin what the user did. The plugin never draws, never sees pixels
-or fonts, and needs no permission for the page itself.
+tells the plugin what the user did. The plugin never sees pixels or fonts,
+and needs no permission for the page itself. For a chart or a diagram it
+describes a picture in drawing commands on a canvas ([canvas.md](canvas.md)),
+which tessoa paints.
 
 Complete pages to copy from, each with page scenarios in its
 `tests/scenarios`:
@@ -19,6 +21,7 @@ Complete pages to copy from, each with page scenarios in its
 | `examples/csv-table-ts` | A file the user picks, read into a table that sorts; selected rows copied. |
 | `examples/json-tree-ts` | A file the user picks, shown as a tree whose branches are read when they open (`TreeModel`). |
 | `examples/github-info-ts` | A website: a request from a page's handler, its answer and its errors, a link the user opens. |
+| `examples/bar-chart-ts`, `examples/bar-chart-rs`, `examples/node-graph-ts` | A canvas: a chart with tooltips and a selection, nodes to drag and zoom. See [canvas.md](canvas.md). |
 
 ## Command or page
 
@@ -363,6 +366,10 @@ made:
 A cell of a row can show a small image too (`{ image: src }`, Rust
 `Cell::image(src)`); see [lists.md](lists.md).
 
+An image node also shows a canvas, a picture the plugin draws with
+commands: `<CanvasView canvas={...}>` from `@tessoa/plugin-sdk/canvas`, Rust
+`canvas.node()`. See [canvas.md](canvas.md).
+
 ## Popups
 
 A popup shows its children in a panel over the page while `open` is true:
@@ -466,6 +473,55 @@ named, and a draggable without a key is never named, so without keys every
 item lands at the end. Take the item out of its old place first, then insert
 it in front of `before`, as `examples/kanban-ts` does. Rows of a list cannot
 be dragged between lists.
+
+## Rebindable actions
+
+Use a stable action id for a player, timeline or canvas command that users
+can rebind in tessoa. The title can change with the language. On a desktop
+with action support, open the page and look in the shortcut editor.
+
+```ts
+import { defineActionPage } from "./sdk/ts/index.js"
+import { jsx } from "./sdk/ts/jsx-runtime.js"
+
+defineActionPage("player", {
+  open: () => ({ position: 0 }),
+  actions: [
+    { id: "advance", title: "Forward 5 seconds", key: "ArrowRight", repeat: true },
+    { id: "reset", title: "Go to start" },
+  ],
+  onAction(state, {id, phase}) {
+    if (phase === "up" || phase === "cancel") return
+    if (id === "advance") state.position += 5
+    if (id === "reset") state.position = 0
+  },
+  render: state => jsx("text", {children: state.position + " seconds"}, "position"),
+})
+```
+
+Rust pages return a `Vec<PageAction>` from `Page::actions`. For example,
+`PageAction::new("advance", "Forward 5 seconds").key("ArrowRight").repeatable()`.
+Handle `PageActionEvent` in `Page::on_action`. The phases are
+`ActionPhase::Down`, `Repeat`, `Up` and `Cancel`.
+
+- Use up to 128 unique ids of 1–128 ASCII letters, digits, dots, dashes or
+  underscores. Omit `key` for an action that starts unbound. Keep ids stable
+  across page instances. Bindings belong to the plugin, page kind and action id.
+- A physical key uses a code such as `KeyM`, `Digit2`, `Space`, `Enter`,
+  `ArrowLeft`, `BracketRight`, `MediaPlayPause` or `F5`. Prefix modifiers
+  with `Ctrl+`, `Shift+`, `Alt+` or `Super+`. Tab, Escape, F11 and Ctrl+Shift
+  combinations are reserved. The host also keeps its protected shortcuts.
+- Set `canvas: "screen"` (Rust `.canvas("screen")`) to use an action only
+  while the canvas image with node key `screen` has focus. A canvas binding
+  wins over a page binding. Do not assign the same key twice in one scope.
+  Focused controls keep their own keys and text editing takes priority.
+- `down` starts an action. `repeat` is opt-in. End continuous work on both
+  `up` and `cancel`. Switching away, losing focus or removing a binding can
+  cancel a hold. Also release resources when the page closes.
+- `actions` can depend on the page state. Logical `keys` and `onKey` below
+  remain available. Older desktops ignore the additional action records,
+  so keep an on-screen way to perform essential operations.
+
 
 ## Keys
 
@@ -870,6 +926,7 @@ tessoa_plugin_sdk::export_pages!(Counter => "counter");
 | Picked files, a new file, a request | `await` the call | `_start`, then `Event::PickedFiles`, `PickedFolder`, `Created`, `Fetched` |
 | A task's progress and end | the task's handle | `Event::TaskProgress`, `Event::TaskDone` |
 | A transfer's outcome | `onTransferDone(state, id, outcomes)` | `Event::TransferDone { id, outcomes }` |
+| Something done on a canvas | `onCanvas(state, canvas, event)`, `false` for no render | `fn canvas_event(&mut self, canvas, event)`, `Ok(false)` for no render |
 | The tab title | `title(state)` | `fn title(&self)` |
 | Kept across restarts | `save(state)`, any JSON value | `fn save(&self)`, bytes |
 | Data every page shares | `tessoa.storage` | `storage` |

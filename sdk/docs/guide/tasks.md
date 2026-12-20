@@ -201,3 +201,13 @@ wait-tasks = true
 expect-task = { task = 1, state = "done" }
 expect-text = { key = "state", contains = "done" }
 ```
+
+## Cooperative pause in kit 0.2.4
+
+In a task, call `tessoa.task.checkpoint()` or `TaskCtx::checkpoint()`
+between batches, after releasing any temporary resources. The first
+checkpoint enables Pause in the transfer panel. The next checkpoint
+waits while paused and returns false on cancellation. Stop work then.
+Keep using `cancelled()` in long inner loops and as a fallback on an
+older host. Neither the host nor the SDK suspends arbitrary plugin code.
+For host-managed scans see [background indexing](files.md#background-metadata-index).

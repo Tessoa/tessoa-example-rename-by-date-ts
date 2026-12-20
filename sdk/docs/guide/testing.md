@@ -58,6 +58,7 @@ log-contains = ["IMG_0001.jpg -> 2026-10-03_1422.jpg"]
 | `static-audit` | Default `true`. Set to `false` to run a plugin whose component fails the import audit; useful only for testing the checks that happen at call time. |
 | `answer-delay-ms` | Wait this long before answering each dialog. |
 | `pick-files`, `pick-folder`, `answer-conflict` | For a scenario with a command: what the user answers when the command, or a task it starts, opens a picker or creates a file whose name is taken. See [Answers](#answers). |
+| `allow-relative` | Optional list of exact normalized relative paths (using `/`, no `.` or `..`) approved for `refs.resolve-relative` and `refs.resolve-related` across the scenario. Default: none (all denied). |
 
 After a command, the tasks it started run to their end before `[expect]` is
 checked; each must end done unless `[expect] tasks` says how it ends.
@@ -70,7 +71,7 @@ of the selection unless `selected = false`.
 | Key | Meaning |
 |---|---|
 | `from` | Path under `tests/fixtures`, with `/`. |
-| `as` | Name inside the folder. Default: the fixture's own name. |
+| `as` | Name or relative path (using `/`, such as `"assets/note.txt"`) inside the folder; missing parent folders are created. Default: the fixture's own name. |
 | `modified` | Modification time to set, `YYYY-MM-DDTHH:MM:SSZ` (UTC). |
 | `selected` | Default `true`. |
 
@@ -174,6 +175,10 @@ error = "timeout"
 
 ## Page scenarios
 
+A scenario cannot deliver Ctrl+Tab, Ctrl+Shift combinations or unsupported
+key names such as `MediaPlayPause` to an ordinary page handler. Use the
+[page key names](pages.md#keys). Web pages handle browser events separately.
+
 A scenario for a page has `[[steps]]` instead of `command`: what the user
 does, one step at a time, and what the page must show after each step.
 
@@ -234,6 +239,7 @@ front, and no second one opens.
 | Key | What the user does |
 |---|---|
 | `open-page = "calculator"` | Opens a page of this kind. |
+| `close-page = true` | Closes the current page, expiring its temporary session references and simulated page resources. |
 | `run = "add-to-shelf"` | Runs a command on the files of `[[files]]` that are selected. |
 | `click = "k7"` | Clicks the button (or icon button) with this key, or turns a checkbox or a switch over, or opens or closes a fold by its title. A button with a menu takes `menu` instead. |
 | `key = "Ctrl+c"` | Presses a key, written as a page declares it (`ArrowDown`, `Shift+Tab`): the control that has the focus takes it when it takes such keys (see [Keys and the focus](#keys-and-the-focus)), the page when it declares it. Escape closes the popup that is open. |
@@ -261,6 +267,7 @@ front, and no second one opens.
 | `web-hello = true` | For a web page ([web-pages.md](web-pages.md)): its web content has loaded and says the hello of the SDK's web library, `{"type":"sdk.hello","v":1}`. |
 | `web-send = { type = "ping" }` | For a web page: its web content sends this to the plugin. A table, or JSON text in a string: `web-send = '{"type":"ping","n":[1,2]}'`. Like every message from web content, it is not something the user did: a web address cannot be offered while it is handled. |
 | `web-drop-files = ["a.txt"]` | For a web page: drops files of the scenario's folder on its web content; the plugin gets them as references, as a drop on the zone `tessoa.web-drop`. |
+| `canvas-event = { on = "chart", type = "click", x = 195, y = 150 }` | Acts on the canvas the `image` node `on` shows: `type` is `enter`, `leave`, `press`, `release`, `click`, `double-click`, `context`, `drag-start`, `drag-move`, `drag-end`, `wheel` or `move`, at `x`, `y` in canvas pixels. The hit area is the topmost `hit` of the canvas's drawing there, as tessoa finds it, unless `hit = "bar-2"` names one; `enter` and `leave` need one. `button` (`left`, `middle`, `right`) defaults to the left one, the right one for `context` and none for `move` and `wheel`; `ctrl`, `shift`, `alt`, `meta` hold modifiers, `dx`, `dy` the turn of the wheel. `move` reaches only a canvas drawn with `want-move`. |
 | `drop-item = { onto = "col-done", payload = "c3", before = "c1" }` | Drags the draggable node with this payload onto a drop zone that takes items, before the zone's child with the key `before`; without `before`, to the end. |
 | `answer = "ok"` | Answers the earliest question of the page that is still waiting: `ok` or `cancel`. |
 | `pick = "ok"` | Answers what tessoa shows for the earliest copy, move or move to the recycle bin the page started: the folder picker, or the confirmation. `"ok"`: every file is done. `"cancel"`: every file is skipped. A list such as `["done", "failed: in use"]`: these outcomes, one per file in order (`done`, `skipped: <why>`, `failed: <why>`). A transfer a command started is picked the same way and reports to no page. |
@@ -287,6 +294,7 @@ by the step whose action leads to them:
 | `pick-files = ["a.csv"]` | Picks these files of the scenario's folder in the file picker; `[]` cancels. A file the picker does not offer (another extension, or a second file when it takes one) is refused. |
 | `pick-folder = "out"` | Picks this folder of the scenario's folder, made when it is not there; `"."` is the folder itself, `false` cancels. |
 | `answer-conflict = "keep-both"` | A file of that name exists: keeps both, the new one numbered, or `"skip"`s it. It answers every conflict of the step. |
+| `allow-relative = ["assets/note.txt"]` | Approves these exact normalized relative paths (using `/`, no `.` or `..`) for `refs.resolve-relative` and `refs.resolve-related` during this step only. Default: none. |
 
 ```toml
 [[steps]]
@@ -310,6 +318,27 @@ adds or removes one, Shift and a click selects the rows from the last one
 clicked; the page hears `select` with the selected ids in the order of the
 rows whenever they change. A selection the page gives replaces the user's
 when it differs from the one its previous render gave.
+
+### Rebindable page actions
+
+Open the relevant page first. A `key` step on a physical action sends
+`down` and `up`. For a continuous action use `hold-key`. The simulator
+uses the declared default bindings. Test user overrides in the desktop.
+
+```toml
+[[steps]]
+key = "ArrowRight"
+[[steps]]
+hold-key = { key = "ArrowRight", repeats = 2 }
+[[steps]]
+hold-key = { key = "ArrowRight", repeats = 1, cancel = true }
+```
+
+Use 0–32 repeats. The action must opt into repeats if the count is positive.
+`cancel = true` finishes with `cancel` instead of `up`. Move the focus to
+the canvas image first to exercise a canvas-specific binding. Include a
+check of the final state or the last phase for each sequence.
+
 
 ### Keys and the focus
 
@@ -375,13 +404,15 @@ one table or string of JSON, or a list of them.
 | `expect-open-url = "https://example.com/"` | The latest web address offered since the scenario began or the previous `expect-open-url`, by the plugin or by a link of rich text. |
 | `expect-open-settings = true` | The plugin opened its settings since the scenario began or the previous check. |
 | `expect-created = ["out/report.csv"]` | The files the plugin created since the scenario began or the previous `expect-created`, in order, as paths in the scenario's folder. |
-| `expect-column = { column = "lines", files = ["a.txt"], values = [3] }` | Asks the plugin's column for the values of these files of the folder (default: every file, by name), as tessoa does for the rows of its file list, and checks them; a file the column's `when` leaves out shows nothing, and the plugin is not asked for it. A value is a text, a number, `""` for none, `{ size = 1024 }`, `{ date = "2026-10-15T08:00:00Z" }`, `{ text = "1920×1080", key = 2073600 }` for a text that sorts by a number. |
+| `expect-column = { column = "lines", files = ["a.txt"], values = [3] }` | Asks the plugin's column for the values of these files of the folder (default: every file, by name), as tessoa does for the rows of its file list, and checks them; a file the column's `when` leaves out shows nothing, and the plugin is not asked for it. A value is a text, a number, `""` for none, `{ size = 1024 }`, `{ date = "2026-10-15T08:00:00Z" }`, `{ text = "1920×1080", key = 2073600 }` for a text that sorts by a number, `{ text = "Done", keys = [3, "v2"] }` for a tuple column. |
 | `expect-log = "fetched"` | A line of the log since the scenario began or the previous `expect-log` contains this. |
+| `expect-canvas = { on = "chart", width = 320, ops = 17, hits = ["bar-0", "bar-1"] }` | What the canvas the `image` node `on` shows now: `width`, `height`, `want-move`, `ops` (how many commands), `first` (the names of the first commands, such as `["rect", "clip-push"]`), `hits` (the ids of its hit areas, in order), `tooltips` (their tooltips, one per area, `""` for an area without one), `texts` (the texts of its text commands, in order), `draws` (how many times it was drawn since the scenario began), `shown` (false before its first drawing and once it was removed). |
+| `expect-rendered = false` | Whether the step's action rendered the page again: after a canvas event, the plugin's answer decides. |
 | `expect-web-post = { type = "pong", n = 1 }` | The plugin posted to the web content of the page, since the scenario began or the previous `expect-web-post`, a message that contains this: an object with every key given, each with a value that contains the one given; an array of as many values; any other value equal. A table, or JSON text in a string, which can hold `null`: `'{"type":"sdk.welcome","state":null}'`. |
 
 `expect-text`, `expect-tree-contains`, `expect-children`, `expect-title`,
-`expect-dialog`, `expect-value`, `expect-rows`, `expect-selected` and
-`expect-focus` look at the page the step acts on.
+`expect-dialog`, `expect-value`, `expect-rows`, `expect-selected`,
+`expect-focus` and `expect-canvas` look at the page the step acts on.
 
 ### Looking at a page
 
@@ -410,6 +441,34 @@ the text a field holds, `holds=0.4` for where the bar of a split is, and
 `focused` on the control with the focus. A failed scenario shows the open
 pages this way, and the plugin's tasks below them.
 
+## Workspace simulator vs real WebView2 host
+
+`tessoa-plugin test` (and `tessoa-plugin test-web` with the default `--host mock`)
+runs without a browser against the local scripted simulator:
+
+- `host.capabilities` queries the simulator's `workspace.v1` flags.
+  `files.expose`, `files.cancel`, `web-host.post-binary`,
+  `web-host.prepare-upload` and `web-host.take-binary` can be simulated
+  (returning `tessoa-sim://` URLs), while in headless scripted scenarios
+  `host.capabilities` reports `available = false` for them because no real
+  WebView2 view is running.
+- Relative attachments (`refs.resolve-relative`, `refs.resolve-related`) are
+  denied by default. Stage companion files under subdirectories with
+  `[[files]]` (`as = "assets/note.txt"`) and approve exact normalized paths
+  with `allow-relative = ["assets/note.txt"]` at the scenario top level or on a
+  step.
+- Operations the simulator does not perform (`refs.authorize-write`,
+  `refs.write`, `refs.revoke-write`, `files.create-folders`,
+  `files.create-writer`, `files.append-writer`, `files.finish-writer`,
+  `files.cancel-writer`, `clipboard.write-image`, `tags.pick-targets`,
+  `tags.apply`) return `unsupported`.
+- To test real same-origin WebView2 resource reads, uploads, composition,
+  lifecycle suspension or crash recovery on Windows, use
+  `tessoa-plugin test-web --host real` (see
+  [Testing in the real Windows host](web-pages.md#testing-in-the-real-windows-host)).
+  For the full 0.2.3 workspace interface, limits and fallbacks, see
+  [workspace.md](workspace.md).
+
 ## Unit tests
 
 Logic that does not touch the host is tested the usual way: `cargo test` for a
@@ -426,3 +485,23 @@ folder, `run_scenario` runs a parsed scenario, `render_pages` writes pages as
 text and `run_command_and_tasks` runs a command and then its tasks. The
 crate's own tests use them for checks a scenario cannot express, such as a
 crash in one session leaving another untouched.
+
+## File integration fixtures
+
+Place these optional fields before the first `[[steps]]` in a development
+kit scenario. The read folder is a synthetic tree of UTF-8 text. It
+does not refer to the machine running the test.
+
+```toml
+read-folder = { "Blue.swatch" = "#112244", "Set/Amber.swatch" = "#FEBA00" }
+allow-cache = true
+```
+
+The simulator can exercise listing, scoped handles, a completed index
+and cache hit/miss behaviour. It does not test Windows access controls,
+real change notifications, disk eviction or worker timing. Exercise
+those with a disposable folder on the real host. To test an entry
+declared only under `[[previews]]`, use `test-web --host real` or
+`shot-web` with `--page` set to its ID and `--sample` pointing to a
+matching file. The CLI sets the default opener only in its isolated
+test profile.

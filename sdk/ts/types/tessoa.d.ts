@@ -1,4 +1,4 @@
-// Generated from wit/tessoa-plugin.wit (tessoa:plugin@0.2.1). Do not edit.
+// Generated from wit/tessoa-plugin.wit (tessoa:plugin@0.2.3). Do not edit.
 
 /// <reference path="pages.d.ts" />
 
@@ -159,6 +159,53 @@ declare namespace tessoa {
      */
     type CreateOutcome = { created: FileRef } | { skipped: string };
 
+    /**
+     * A separate, session-only, read-only folder chosen in the host.
+     * Its id cannot be used for creation, or in place of a file reference.
+     */
+    interface ReadFolder {
+      id: number;
+      name: string;
+    }
+
+    interface FolderEntry {
+      /** Relative to the chosen root, with forward slashes. */
+      path: string;
+      isDir: boolean;
+      size: number;
+      modifiedMs: number;
+    }
+
+    interface FolderPage {
+      entries: FolderEntry[];
+      /** Opaque cursor. Zero means there is no next page. */
+      next: number;
+      skipped: number;
+    }
+
+    interface FolderFile {
+      /** Only read-in-folder and close-in-folder accept this id. */
+      id: number;
+      size: number;
+      revision: string;
+    }
+
+    interface IndexPage {
+      status: string;
+      version: number;
+      scanned: number;
+      skipped: number;
+      failed: number;
+      entries: FolderEntry[];
+      /** Offset for the next page, zero at the end. */
+      next: number;
+    }
+
+    interface FolderResult {
+      path: string;
+      status: string;
+    }
+
     /** The files that were selected when the command was triggered. */
     function selected(): FileInfo[];
 
@@ -213,10 +260,11 @@ declare namespace tessoa {
 
     /**
      * Let the user pick a folder, and resolve to it; undefined when the user
-     * cancelled. The plugin can create files in it with `createFile`, and
-     * nothing else, until the plugin stops or tessoa restarts, or until
-     * `releaseFolder`; it sees the folder's name (`folderName`), never its path.
-     * The same in a command, a task and a page's handler.
+     * cancelled. The plugin can create files in it with `createFile`,
+     * `saveAs` or `createWriter`, and nothing else, until the plugin stops or
+     * tessoa restarts, or until `releaseFolder`; it sees the folder's name
+     * (`folderName`), never its path. The same in a command, a task and a
+     * page's handler.
      */
     function pickFolder(options?: PickFolderOptions): Promise<Folder | undefined>;
 
@@ -246,6 +294,101 @@ declare namespace tessoa {
      * Requires the `files.create` permission.
      */
     function createFile(folder: Folder, path: string, data: Uint8Array | string): Promise<CreateOutcome>;
+
+    /**
+     * Pass a command handle to an open page of this plugin. The returned
+     * read-only reference expires with the page. It grants no directory access.
+     */
+    function handoff(page: number, handle: Handle): FileRef;
+
+    /**
+     * The file name relative to the common directory of an explicit selection,
+     * if the files were handed over together and the directory is unambiguous.
+     */
+    function relativePath(handle: Handle): string | undefined;
+
+    /**
+     * A temporary URL in the web page's own origin. Use a fresh nonzero task
+     * number per load. Cancel it when superseded. Never store or log the URL.
+     */
+    function expose(page: number, file: FileRef, task: number): string;
+
+    /** Cancel all resources and pending binary transfers of this page and task. */
+    function cancel(page: number, task: number): void;
+
+    /** Ask the user to select and confirm a local folder. Requires files.read-folder. */
+    function pickReadFolder(): ReadFolder;
+
+    /** Read grants belonging to this plugin instance in this session. */
+    function readFolders(): ReadFolder[];
+
+    /** Begin with path "" for the root, cursor 0. Limit 0 selects 200, maximum 500. */
+    function listFolder(root: number, path: string, cursor: number, limit: number): FolderPage;
+
+    /** Open an existing file beneath a granted root. The handle is bound to the current version. */
+    function openInFolder(root: number, path: string): FolderFile;
+
+    /** Read at most 256 KiB. Changed or revoked files fail closed. */
+    function readInFolder(file: number, offset: number, length: number): Uint8Array;
+
+    function closeInFolder(file: number): void;
+
+    /** Ask for change notifications. A folder-changed event invalidates the whole listing. */
+    function watchFolder(root: number, enable: boolean): void;
+
+    /** Revoke the grant and discard its open files, cursors, watch and index. */
+    function releaseReadFolder(root: number): void;
+
+    /** Start a user-visible background metadata scan. Also requires files.index-folder. */
+    function startIndex(root: number): void;
+
+    /** Pause, resume or cancel this plugin's scan. Actions are "pause", "resume" and "cancel". */
+    function controlIndex(root: number, action: string): void;
+
+    /** Request version 0 for the latest snapshot. Pass its version and next offset to continue. */
+    function indexPageAt(root: number, version: number, start: number, limit: number): IndexPage;
+
+    /** Ask to enable a private, discardable cache for this installation. Requires files.cache. */
+    function cacheEnable(): void;
+
+    /** Include all input file references and a parser version in the key. A miss returns none. */
+    function cacheGet(sources: FileRef[], key: string): Uint8Array | undefined;
+
+    /** Only store reproducible results. Up to 8 MiB per entry, 256 MiB per plugin. */
+    function cachePut(sources: FileRef[], key: string, data: Uint8Array): void;
+
+    /** Disable this plugin's cache and discard all its entries. */
+    function cacheClear(): void;
+
+    /**
+     * Preview the plan in tessoa, then create empty folders below the picked
+     * destination if the user agrees. No files or placeholders are created.
+     */
+    function createFolders(folder: Folder, paths: string[]): FolderResult[];
+
+    /** Start a new file under a picked destination. This never replaces a file. */
+    function createWriter(folder: Folder, path: string): number;
+
+    /** Append one chunk of at most one MiB in order. Returns the total bytes. */
+    function appendWriter(writer: number, data: Uint8Array): number;
+
+    /** Publish the completed file and return its reference. */
+    function finishWriter(writer: number): FileRef;
+
+    /** Drop an unfinished file, even if no chunks have arrived. */
+    function cancelWriter(writer: number): void;
+
+    /**
+     * Create a new file under a folder approved by `pickFolder` and write
+     * `data` (bytes or UTF-8 text, including empty content) in 1 MiB chunks
+     * through `createWriter`, `appendWriter` and `finishWriter`. Never
+     * overwrites an existing file. Cancels the temporary file and rethrows
+     * the original error on failure. Use `createWriter` / `appendWriter` /
+     * `finishWriter` / `cancelWriter` directly when streaming chunks
+     * incrementally.
+     * Requires the `files.create` permission.
+     */
+    function saveAs(folder: Folder, path: string, data: Uint8Array | string): FileRef;
   }
 
   /**
@@ -276,6 +419,12 @@ declare namespace tessoa {
      * `failed`: failed. Carries the reason.
      */
     type TransferOutcome = { done: true } | { skipped: string } | { failed: string };
+
+    interface RelatedFile {
+      path: string;
+      file: FileRef | undefined;
+      status: string;
+    }
 
     /**
      * Describe references. References that were never issued to this plugin,
@@ -344,6 +493,40 @@ declare namespace tessoa {
      * Throws `tessoa.files.FilesError` when the host refuses the call.
      */
     function trash(refs: FileRef[]): number;
+
+    /**
+     * Ask the user for named attachments under the original document's
+     * directory. Approval of one path never approves another path.
+     */
+    function resolveRelated(base: FileRef, paths: string[]): RelatedFile[];
+
+    /** Resolve a single attachment, read-only, with the same rules. */
+    function resolveRelative(base: FileRef, path: string): FileRef;
+
+    /** An opaque identity scoped to this plugin. Never a path or a grant. */
+    function identity(file: FileRef): string;
+
+    /** The current version, for comparison or a conditional save. */
+    function revision(file: FileRef): string;
+
+    /** Start or stop receiving changes while the reference is valid. */
+    function watch(file: FileRef, enabled: boolean): void;
+
+    /**
+     * Ask for a separate grant to replace just this file. A persistent grant
+     * requires explicit consent. A followed file or attachment is never writable.
+     * A persistent grant (`persist = true`) expires after 30 days and does not renew automatically.
+     */
+    function authorizeWrite(file: FileRef, persist: boolean): string;
+
+    /**
+     * Replace the approved file only if the identity and version still match.
+     * Returns the new revision. Preserve edits when the call reports a conflict.
+     */
+    function write(file: FileRef, data: Uint8Array, expectedRevision: string): string;
+
+    /** Drop the permission to save this file, including across restarts. */
+    function revokeWrite(file: FileRef): void;
   }
 
   /**
@@ -388,6 +571,9 @@ declare namespace tessoa {
      * Throws `tessoa.files.FilesError` when the host refuses the call.
      */
     function writeText(text: string): void;
+
+    /** Copy a PNG after a user action. At most eight MiB of encoded data. */
+    function writeImage(png: Uint8Array): void;
   }
 
   /**
@@ -717,6 +903,120 @@ declare namespace tessoa {
      * In a task's run, `task.cancelled` says the same.
      */
     function cancelled(): boolean;
+
+    /**
+     * Cooperate with the task island's pause and resume controls. Call between
+     * chunks, after releasing resources. Returns false if the task was cancelled.
+     */
+    function checkpoint(): boolean;
+  }
+
+  /** Check the runtime in use. A positive answer never replaces authorization. */
+  namespace host {
+    interface Capability {
+      name: string;
+      supported: boolean;
+      available: boolean;
+      declared: boolean;
+      granted: boolean;
+    }
+
+    /**
+     * Unknown names return four false flags. Per-file access is checked again
+     * on every operation, including when a feature is available.
+     */
+    function capabilities(names: string[]): Capability[];
+  }
+
+  /** Recent documents the user explicitly allowed the plugin to reopen. */
+  namespace recents {
+    /** See `tessoa.files.FileRef`. */
+    type FileRef = files.FileRef;
+
+    /** Save a bounded, expiring record after confirmation in the host. */
+    function record(file: FileRef): string;
+
+    /** Recheck the grant and identity before issuing a new read-only reference. */
+    function reopen(id: string): FileRef;
+
+    /** Forget one record and invalidate outstanding reopened references. */
+    function remove(id: string): void;
+
+    /** Forget this plugin's history. */
+    function clear(): void;
+  }
+
+  /** Observe the active location with no access to names, paths or contents. */
+  namespace locations {
+    interface Snapshot {
+      sequence: number;
+      window: number;
+      group: number;
+      tab: number;
+      location: number;
+      kind: string;
+      reason: string;
+    }
+
+    /** Current snapshot while subscribed. Identifiers expire with the subscription. */
+    function current(): Snapshot;
+
+    /** Enable with consent, returning the first snapshot. Disable with false. */
+    function subscribe(enabled: boolean): Snapshot;
+  }
+
+  /** Only the tags the host lets the plugin see. Equal colours can have different ids. */
+  namespace tags {
+    /** See `tessoa.files.FileRef`. */
+    type FileRef = files.FileRef;
+
+    interface Tag {
+      id: string;
+      name: string;
+      color: string;
+    }
+
+    interface Outcome {
+      file: FileRef;
+      status: string;
+    }
+
+    /** Choose targets in the host. The host handles the clipboard and paths. */
+    function pickTargets(): FileRef[];
+
+    /** Read the catalogue of tags by id. */
+    function list(): Tag[];
+
+    /** Return the ids for each reference, in order. */
+    function forFiles(files: FileRef[]): string[][];
+
+    /** Show the change for approval. Never replaces unrelated tags. */
+    function apply(files: FileRef[], tagId: string, add: boolean): Outcome[];
+  }
+
+  /** Metadata for an authorized file. No unrelated fields such as GPS data. */
+  namespace media {
+    /** See `tessoa.files.FileRef`. */
+    type FileRef = files.FileRef;
+
+    /** See `tessoa.files.Handle`. */
+    type Handle = files.Handle;
+
+    interface Field {
+      name: string;
+      value: string;
+      source: string;
+      timeZone: string;
+    }
+
+    /**
+     * Request width, height, durationMs or dateTaken. A missing value is
+     * empty and its source explains why. Times retain their known offset.
+     */
+    function probe(file: FileRef, fields: string[]): Field[];
+
+    /** Use a command or column handle under that call's own permission. */
+    function probeHandle(handle: Handle, fields: string[]): Field[];
   }
 
   /**
@@ -796,6 +1096,384 @@ declare namespace tessoa {
      * changes, tessoa renders the page again.
      */
     function followed(page: PageId): FollowState | undefined;
+
+    /** Fix a following page on one file. The host chip can restore following. */
+    function pin(page: PageId, file: FileRef): void;
+
+    /** Ignore changes until the next deliberate selection or an explicit resume. */
+    function pauseFollow(page: PageId, untilSelection: boolean): void;
+
+    /** Resume the current binding without changing its source. */
+    function resumeFollow(page: PageId): void;
+
+    /**
+     * Send arguments to an already open page. The latest request wins.
+     * The result identifies the request, not completion of loading.
+     */
+    function openRequest(page: PageId, args: Uint8Array): number;
+
+    /** Acknowledge or reject an open request. Stale requests report superseded. */
+    function answerOpen(page: PageId, request: number, accepted: boolean): void;
+  }
+
+  /**
+   * Canvases: pictures a page draws with commands, which tessoa paints with
+   * its own renderer, sharp at any scale and in the colours of the theme. A
+   * canvas shows in an `image` node, as `image-src::added` with the canvas's
+   * number; the node's size and `fit` place it as they place an image. The
+   * numbers come from the same series as those of `images` and, like them,
+   * are valid until the plugin stops.
+   *
+   * Coordinates are canvas pixels from the top left corner, `y` growing
+   * down; angles are radians, 0 pointing right and growing clockwise.
+   * Commands are painted in their order, later ones on top. `hit` commands
+   * paint nothing: they mark areas where tessoa shows a tooltip and a
+   * pointer of the plugin's choice, and which events name (`canvas-events`).
+   * Available without declaring a permission.
+   */
+  namespace canvas {
+    /**
+     * Why a call was refused:
+     * `too-large`: the drawing goes beyond a limit of `draw`, or the plugin has 64 canvases already. Carries the reason;
+     * `unknown`: the number is not a canvas of this plugin, or it was removed;
+     * `invalid`: a command holds something tessoa cannot paint: a number that is not finite or is beyond 100,000, a colour name it does not know, a path that does not start with `move-to`. Carries the reason;
+     * `unsupported`: this tessoa is too old to paint canvases, or the call was made where there are none. Carries the reason;
+     * `other`: any other reason. Carries it.
+     */
+    type ErrorKind = "too-large" | "unknown" | "invalid" | "unsupported" | "other";
+
+    /** Thrown by `create` and `draw` when the host refuses the call. */
+    interface CanvasError extends Error {
+      name: "CanvasError";
+      kind: ErrorKind;
+    }
+
+    /**
+     * One of:
+     * `rgba`: `0xrrggbbaa`: red, green, blue and opacity, so `0x2f6fdfff` is an opaque blue and `0x2f6fdf40` the same blue, faint.
+     * `token`: a colour of the page's theme, by name: `background`, `surface`, `border`, `text`, `text-dim`, `accent` or `danger`. tessoa looks it up when it paints, so the canvas follows a change of theme without being drawn again.
+     * `token-alpha`: a colour of the theme, named as for `token`, at an opacity from 0 (none) to 255 (opaque).
+     */
+    type Color = { rgba: number } | { token: string } | { tokenAlpha: [string, number] };
+
+    /**
+     * A line along the inside of the edge of a rectangle or a circle, as
+     * a CSS `border`.
+     */
+    interface Outline {
+      /** Greater than 0. */
+      width: number;
+      color: Color;
+    }
+
+    /** A soft shadow under a rectangle or a circle, falling straight down. */
+    interface Shadow {
+      /** How far below the shape. */
+      offset: number;
+      /** How far it fades out; 0 for a sharp edge. */
+      blur: number;
+      color: Color;
+    }
+
+    /** How a rectangle or a circle is painted. */
+    interface Paint {
+      /** None leaves the inside empty. */
+      fill: Color | undefined;
+      outline: Outline | undefined;
+      shadow: Shadow | undefined;
+    }
+
+    interface RectOp {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      /**
+       * The radius of the corners, at most half the shorter side; 0 for
+       * square corners.
+       */
+      radius: number;
+      paint: Paint;
+    }
+
+    /** A straight line with round ends. */
+    interface LineOp {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      /** Greater than 0. */
+      width: number;
+      color: Color;
+    }
+
+    /**
+     * A ring, or a part of one: what lies between `inner` and `outer`
+     * from the centre, from the angle `start` through `sweep` (negative
+     * goes counter-clockwise). A pie slice has `inner` 0; a whole ring
+     * sweeps `2π`.
+     */
+    interface ArcOp {
+      cx: number;
+      cy: number;
+      inner: number;
+      outer: number;
+      start: number;
+      sweep: number;
+      color: Color;
+    }
+
+    interface CircleOp {
+      cx: number;
+      cy: number;
+      r: number;
+      paint: Paint;
+    }
+
+    interface Point {
+      x: number;
+      y: number;
+    }
+
+    /** A curve with one control point. */
+    interface QuadSeg {
+      cx: number;
+      cy: number;
+      x: number;
+      y: number;
+    }
+
+    /** A curve with two control points. */
+    interface CubicSeg {
+      c1x: number;
+      c1y: number;
+      c2x: number;
+      c2y: number;
+      x: number;
+      y: number;
+    }
+
+    /** Part of an ellipse, as SVG's `A` command draws it. */
+    interface ArcSeg {
+      rx: number;
+      ry: number;
+      /** The turn of the ellipse's x axis. */
+      rotation: number;
+      /** The longer of the two arcs that join the points. */
+      largeArc: boolean;
+      /** The arc that turns clockwise from the start, SVG's sweep flag. */
+      clockwise: boolean;
+      x: number;
+      y: number;
+    }
+
+    /**
+     * One of:
+     * `move-to`: start a figure at the point, without drawing.
+     * `line-to`: a straight line to the point.
+     * `quad-to`: a curve to `x`, `y` bent towards one control point.
+     * `cubic-to`: a curve to `x`, `y` bent towards two control points.
+     * `arc-to`: part of an ellipse to `x`, `y`.
+     * `close`: close the figure with a straight line back to its start.
+     */
+    type PathSeg = { moveTo: Point } | { lineTo: Point } | { quadTo: QuadSeg } | { cubicTo: CubicSeg } | { arcTo: ArcSeg } | { close: true };
+
+    /**
+     * Which parts of a path are inside where its figures overlap, as in
+     * SVG.
+     */
+    type FillRule = "nonzero" | "even-odd";
+
+    type LineCap = "butt" | "round" | "square";
+
+    type LineJoin = "miter" | "round" | "bevel";
+
+    /** A line along a path, centred on it. */
+    interface Stroke {
+      /** Greater than 0. */
+      width: number;
+      color: Color;
+      /** The ends of figures that are not closed. */
+      cap: LineCap;
+      /** The corners. */
+      join: LineJoin;
+    }
+
+    /** A shape of lines and curves. */
+    interface PathOp {
+      /** At most 10,000. */
+      segs: PathSeg[];
+      /** None leaves the inside empty. */
+      fill: Color | undefined;
+      fillRule: FillRule;
+      /** None draws no line. */
+      stroke: Stroke | undefined;
+    }
+
+    /** Where `x` is on a line of text. */
+    type AlignX = "left" | "center" | "right";
+
+    /** Where `y` is on a line of text. */
+    type AlignY = "top" | "middle" | "baseline" | "bottom";
+
+    type FontWeight = "normal" | "medium" | "bold";
+
+    /** One line of text in tessoa's font. */
+    interface TextOp {
+      x: number;
+      y: number;
+      /** One line, at most 4 KiB. */
+      text: string;
+      /** The font size, greater than 0 and at most 1000. */
+      size: number;
+      color: Color;
+      alignX: AlignX;
+      alignY: AlignY;
+      weight: FontWeight;
+      /**
+       * In a font whose digits all have the same width, so that numbers
+       * in a column line up.
+       */
+      mono: boolean;
+    }
+
+    /**
+     * One of:
+     * `file`: a PNG, JPEG, GIF, WebP, BMP or SVG file in the plugin's directory, written with `/`, such as `images/logo.png`.
+     * `added`: an image the plugin added with `images.add` or `images.add-rgba`.
+     */
+    type ImageSrc = { file: string } | { added: number };
+
+    /**
+     * An image, whole and keeping its shape, as large as fits the
+     * rectangle and centred in it.
+     */
+    interface ImageOp {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      src: ImageSrc;
+    }
+
+    /**
+     * An icon of tessoa's icon set, in a square of `size` from its top
+     * left corner. The names are those of `button-props.icon`; a name
+     * tessoa does not know shows the puzzle piece.
+     */
+    interface IconOp {
+      x: number;
+      y: number;
+      size: number;
+      name: string;
+      color: Color;
+    }
+
+    /** A rectangle. */
+    interface Area {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }
+
+    /** The pointer's shape. */
+    type Cursor = "default" | "pointer" | "text" | "crosshair" | "move" | "grab" | "grabbing" | "not-allowed" | "ew-resize" | "ns-resize" | "nesw-resize" | "nwse-resize" | "help";
+
+    interface CircleArea {
+      cx: number;
+      cy: number;
+      r: number;
+    }
+
+    /** A part of a ring, as `arc-op` draws it. */
+    interface ArcArea {
+      cx: number;
+      cy: number;
+      inner: number;
+      outer: number;
+      start: number;
+      sweep: number;
+    }
+
+    /**
+     * The points less than half of `width` away from a straight line,
+     * such as a thin line drawn with a wider area to aim at.
+     */
+    interface LineArea {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      width: number;
+    }
+
+    /**
+     * One of:
+     * `rect`: a rectangle.
+     * `circle`: a disc.
+     * `arc`: a part of a ring.
+     * `path`: inside the path by the `nonzero` rule. At most 10,000 segments.
+     * `line`: near a straight line.
+     */
+    type HitShape = { rect: Area } | { circle: CircleArea } | { arc: ArcArea } | { path: PathSeg[] } | { line: LineArea };
+
+    /**
+     * An area the pointer can be over. Where areas overlap, the one
+     * written later is on top. `clip-push` does not limit them.
+     */
+    interface HitOp {
+      /**
+       * Names the area in events, at most 128 bytes. Several areas may
+       * share one.
+       */
+      id: string;
+      shape: HitShape;
+      /**
+       * A line tessoa shows while the pointer rests on the area, at most
+       * 1 KiB.
+       */
+      tooltip: string | undefined;
+      /** The pointer's shape over the area; none keeps the arrow. */
+      cursor: Cursor | undefined;
+    }
+
+    /**
+     * One of:
+     * `rect`: a rectangle, with or without round corners.
+     * `line`: a straight line.
+     * `arc`: a ring or a part of one: a pie slice, a gauge.
+     * `circle`: a circle.
+     * `path`: lines and curves, filled, stroked or both.
+     * `text`: one line of text.
+     * `image`: an image.
+     * `icon`: an icon of tessoa's icon set.
+     * `clip-push`: paint only inside the rectangle until the matching `clip-pop`. Clips nest: each one is also within the ones before it.
+     * `clip-pop`: end the latest `clip-push`.
+     * `hit`: an area that answers the pointer; paints nothing.
+     */
+    type Op = { rect: RectOp } | { line: LineOp } | { arc: ArcOp } | { circle: CircleOp } | { path: PathOp } | { text: TextOp } | { image: ImageOp } | { icon: IconOp } | { clipPush: Area } | { clipPop: true } | { hit: HitOp };
+
+    /**
+     * Make a canvas and return its number, for an `image` node and for
+     * `draw`. It shows nothing until it is drawn. A plugin has at most 64
+     * canvases at a time.
+     */
+    function create(): number;
+
+    /**
+     * Replace what a canvas shows. `width` and `height` are its size in
+     * canvas pixels, from 1 to 16384; the `image` node scales it to fit,
+     * as it would an image of that size. With `wantMove`, the canvas
+     * sends `move` events while the pointer moves over it; most do not
+     * need them. At most 20,000 commands, of them at most 2,000 `text` and
+     * 5,000 `hit`, and at most 1 MiB in all. A drawing that breaks a rule
+     * is refused whole, and the canvas keeps what it showed.
+     */
+    function draw(id: number, width: number, height: number, wantMove: boolean, ops: Op[]): void;
+
+    /** Remove a canvas. Nodes that still name it show an empty frame. */
+    function remove(id: number): void;
   }
 
   /**
@@ -816,6 +1494,18 @@ declare namespace tessoa {
      * larger message; the plugin log says so.
      */
     function post(page: PageId, data: string): void;
+
+    /**
+     * Queue one binary block of at most one MiB for an open web page.
+     * Returns a temporary URL. Success means queued, not processed.
+     */
+    function postBinary(page: PageId, task: number, data: Uint8Array): string;
+
+    /** Reserve a single upload. Pass the URL to the page for a same-origin PUT. */
+    function prepareUpload(page: PageId, task: number): string;
+
+    /** Consume a block just once after the page reports a successful PUT. */
+    function takeBinary(page: PageId, task: number): Uint8Array;
   }
 
   /**
@@ -864,8 +1554,9 @@ declare namespace tessoa {
     /**
      * Define how a column `[[columns]]` in plugin.toml declares gets its
      * values. Call it when the script loads, once per column. `value` runs in
-     * the column worker, another instance of the plugin, once per file on
-     * screen, and may be async; read the file with
+     * a column worker, another instance of the plugin, once per file on
+     * screen, and may be async; up to four workers run side by side, each
+     * with variables of its own. Read the file with
      * `tessoa.files.read(file.handle)`, which needs the `files.read-listed`
      * permission. A file whose value throws shows none, and the plugin log
      * says why. A column cannot ask the user anything.

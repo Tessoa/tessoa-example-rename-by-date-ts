@@ -2,7 +2,7 @@
 
 Every plugin has a `plugin.toml` in its root directory. It is the only file an
 installer reads before looking at the component, so it carries identity, entry
-point, the commands, pages, columns and settings the plugin contributes and
+point, the commands, pages, preview providers, columns and settings the plugin contributes and
 the permissions it needs.
 
 ```toml
@@ -54,9 +54,55 @@ them.
 | `id` | Unique within the plugin, same character rules as the plugin id. This is the string `run-command` receives. |
 | `title` | The menu text; `title-zh` and the others for other languages (see [Texts in other languages](#texts-in-other-languages)). |
 | `where` | Where the command appears: `"context-menu"`, the menu of the selected files, and `"toolbar"`, a button the user can put on one of tessoa's bars (see [Toolbar buttons](#toolbar-buttons)). A command may name both. A place this version does not know is left out with a problem, so a manifest written for a later tessoa still loads here. |
-| `when` | Optional filter: `ext` (extensions without the dot; empty or absent means any file), `min-selected`, `max-selected`. |
+| `when` | Optional filter: `ext` (extensions without the dot; empty or absent means any file), or `primary-ext` and `companion-ext` together (see [Primary and companion extensions](#primary-and-companion-extensions)), plus `min-selected` and `max-selected`. |
 | `icon` | Optional: the icon of the command's toolbar button, written like a [page icon](#pages): a PNG or SVG file in the plugin, or a name from tessoa's icon set. |
 | `toggle` | Optional: a key of the plugin's [storage](#toolbar-buttons-that-stay-pressed). The toolbar button looks pressed while the storage holds it. |
+
+### Primary and companion extensions
+
+For a document and its attachments, use `primary-ext` and `companion-ext`
+together in `when`. Here a photographer can open one raw file with its
+selected sidecar or preview files.
+
+```toml
+[[commands]]
+id = "inspect-pair"
+title = "Inspect with companions"
+where = ["context-menu"]
+when = { primary-ext = ["dng", "raw"], companion-ext = ["xmp", "jpg"], min-selected = 1 }
+```
+
+- `primary-ext` and `companion-ext` must both be set and neither may be empty.
+- Neither may be combined with `ext`.
+- Both lists match the final extension, ignoring ASCII case. Use up to 64
+  characters (`a-z`, `0-9`, `-`, `_`, `+`). A leading dot is trimmed.
+  For `model.backup.gltf` declare `gltf`. A file named `.gltf` has no extension.
+- An extension may not appear twice in the same list or in both lists.
+
+The selection must contain at least one primary file. Directories and
+unrelated file types rule out the command. With several candidates the host
+asks the user to choose one primary file. Cancelling stops the command.
+The plugin receives only the chosen file and all matching companions in
+their original selection order. Find the primary by extension, since it
+can appear anywhere in that list.
+
+`min-selected` and `max-selected` count **one** primary plus the companions.
+The example allows a raw file on its own. Use `min-selected = 2` to require
+at least one companion. The host does not pair files by stem or guess which
+document a particular attachment belongs to.
+
+When all selected files are under the primary file's directory,
+[`files.relativePath`](workspace.md#handing-off-a-command-selection) can
+distinguish nested files with the same name. A missing relative name never
+means that a basename match is safe. Ask the user to choose a file or load
+the main document alone.
+
+These filters require `api = "tessoa:plugin@0.2.3"` or later and the
+host and runner described in [workspace.md](workspace.md). Older runners ignore
+the two keys and can show the command for unrelated files. Use a separate
+manifest with `ext` for older installations and let the user pick attachments.
+When checking a specific target, include both sides of the `workspace.v1`
+handshake in its [capability report](capabilities.md#workspace-and-thumbnail-providers).
 
 ### Toolbar buttons
 
@@ -142,6 +188,7 @@ follow = false
 | `single` | Optional, `false` by default. `true` means one page of this kind per window: opening it again brings the one that is open to the front. Another window may open its own, showing the same data. |
 | `where` | Optional, `["tab"]` by default. Where the page opens from the extension page menus of the tab bar and of the file list, from the settings and from `pages-host.open`: `"tab"`, a new tab in the focused pane, or `"sidebar"`, a new section at the bottom of the sidebar. The first place in the list decides; the user can drag an open page between the tabs and the sidebar either way. Any other place is rejected. |
 | `follow` | Optional, `false` by default. `true` means the page shows what the user selects in one tab group: tessoa draws a chip above the page that names the group it follows ("Following group 2", "Following focus", "Pinned", "Following a tab"), the user changes it there, and the page hears of every change and of every file selected there. See [pages.md](pages.md#following-the-selection). A page without it stays as it was; a tessoa or a runner that does not know the key ignores it. |
+| `preview-ext` | Optional list of file extensions for a web page with `follow = true`. For example, `preview-ext = ["glb", "gltf"]` limits its preview tab offer to these two formats. The page remains available as a separate tab. See [preview providers](#previews). |
 | `web` | Optional. Makes the page a web page: an `.html` file inside the plugin directory, written with `/`, such as `"ui/index.html"`, which tessoa shows in a browser view instead of the page's tree. The file's directory is the web root: the page can load the files under it and nothing else, and it is offline. A path written otherwise, or a file that is missing, leaves the page out with a problem; the rest of the plugin loads. See [Web pages](#web-pages). |
 
 A plugin with pages is built for the world `tessoa-plugin-pages`, which
@@ -168,6 +215,64 @@ tessoa shows web pages from 0.33.1 on. The runner tells an older tessoa
 nothing about them, and there the page opens as one drawn from its tree.
 A plugin with web pages whose `min-host` is older gets a problem saying so.
 
+## `[[previews]]`
+
+A preview provider supplies content inside tessoa's preview tab. The user
+chooses a provider per file extension. Installation alone grants no preview
+binding. An ordinary web page with `follow = true` can also be chosen on a
+compatible host. Use `preview-ext` on that page to limit its offered formats.
+
+```toml
+[[previews]]
+id = "reader"
+extensions = ["md", "markdown"]
+renderer = "web"
+entry = "dist/web/reader.html"
+```
+
+The provider needs no `[[pages]]` entry. Register its `id` with the same
+`defineWebPage` or Rust web page helper as a web page. Read the current file
+through [selection following](pages.md#following-the-selection). Treat it as
+temporary and read-only. The `follow(page, update)` callback provides
+`update.file` and `update.source`. The workspace event `onFollowChanged`
+also carries a selection number and a reason. Avoid reading twice if
+handling both. Cancel pending work when the selection changes or
+the instance closes. Each preview has its own instance, even if a standalone
+page uses `single = true`.
+
+- `id` must be unique across pages and previews. The optional `title`
+  defaults to the plugin name. Localized titles and `icon` work as for pages.
+- `renderer` must be `"web"`. The same web root and packaging rules apply to
+  `entry` as to a page's `web` file.
+- `extensions` and `preview-ext` each accept 1 to 256 distinct final
+  extensions. Each extension may have a leading dot and up to 64 ASCII
+  letters, digits, plus signs, hyphens or underscores. Case is ignored.
+
+This requires the preview-aware CLI, runner and host. Older runners may
+ignore these keys. This runner omits preview-only entries when the host
+does not support them. A plugin cannot open these entries with
+`pages-host.open`. File permissions follow the same rules as web pages.
+
+For default open in tessoa, use the same `[[previews]]` entry or a
+following web page with an explicit `preview-ext` list. The user opts
+in for each extension separately from preview. Opening pins that file
+in its own tab. Windows file associations stay unchanged.
+
+## `[thumbnail]`
+
+```toml
+[thumbnail]
+extensions = ["swatch"]
+
+[permissions]
+files = ["read-thumbnail"]
+```
+
+Declare 1 to 64 unique extensions and register
+`tessoa.thumbnails.define` or implement `Plugin::thumbnail`. Only a
+user-selected provider receives a bounded sample of a visible file.
+See [file integrations](files.md#file-integrations).
+
 ## `[[columns]]`
 
 One entry per column the plugin adds to tessoa's file list; the user turns
@@ -189,7 +294,7 @@ when = { ext = ["png", "jpg"], dirs = false }
 | `title` | The header and the name in the column menu; `title-zh` and the others for other languages. |
 | `width` | Optional: the width it starts with, in em, from 1 to 100; default 8. |
 | `align` | Optional: `start` (the default), `center` or `end`. |
-| `sortable` | Optional, `true` by default. |
+| `sortable` | Optional, `true` by default. Set `false` to disable sorting, or `"tuple"` to [provide independent sort keys](columns.md#custom-sort-keys). |
 | `when` | Optional: only for these files. `ext` lists extensions without the dot (empty or absent means any file); `dirs = true` gives folders a value too. |
 
 A column written wrong rejects the manifest, as a command or a page does.
@@ -288,7 +393,9 @@ style.
 ## `[permissions]`
 
 A table with one array per category. The names are documented in
-[permissions.md](permissions.md). Unknown names are rejected.
+[permissions.md](permissions.md); the `tessoa:plugin@0.2.3`
+workspace permissions and runtime checks are described in
+[workspace.md](workspace.md). Unknown names are rejected.
 
 ```toml
 [permissions]

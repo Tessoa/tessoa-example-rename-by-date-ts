@@ -126,6 +126,105 @@ Requires the `files.delete` permission.
 
 Permission: `files.delete`.
 
+### resolve-related
+
+```
+wit  resolve-related: func(base: file-ref, paths: list<string>) -> result<list<related-file>, string>
+rust tessoa_plugin_sdk::refs::resolve_related(base: FileRef, paths: &[String]) -> Result<Vec<RelatedFile>, String>
+ts   tessoa.refs.resolveRelated(base: FileRef, paths: string[]): RelatedFile[]
+```
+
+Ask the user for named attachments under the original document's
+directory. Approval of one path never approves another path.
+
+Permission: `files.read-relative`.
+
+### resolve-relative
+
+```
+wit  resolve-relative: func(base: file-ref, path: string) -> result<file-ref, string>
+rust tessoa_plugin_sdk::refs::resolve_relative(base: FileRef, path: &str) -> Result<FileRef, String>
+ts   tessoa.refs.resolveRelative(base: FileRef, path: string): FileRef
+```
+
+Resolve a single attachment, read-only, with the same rules.
+
+Permission: `files.read-relative`.
+
+### identity
+
+```
+wit  identity: func(file: file-ref) -> result<string, string>
+rust tessoa_plugin_sdk::refs::identity(file: FileRef) -> Result<String, String>
+ts   tessoa.refs.identity(file: FileRef): string
+```
+
+An opaque identity scoped to this plugin. Never a path or a grant.
+
+Permission: `files.read-selected`.
+
+### revision
+
+```
+wit  revision: func(file: file-ref) -> result<string, string>
+rust tessoa_plugin_sdk::refs::revision(file: FileRef) -> Result<String, String>
+ts   tessoa.refs.revision(file: FileRef): string
+```
+
+The current version, for comparison or a conditional save.
+
+Permission: `files.read-selected`.
+
+### watch
+
+```
+wit  watch: func(file: file-ref, enabled: bool) -> result<_, string>
+rust tessoa_plugin_sdk::refs::watch(file: FileRef, enabled: bool) -> Result<(), String>
+ts   tessoa.refs.watch(file: FileRef, enabled: boolean): void
+```
+
+Start or stop receiving changes while the reference is valid.
+
+Permission: `files.read-selected`.
+
+### authorize-write
+
+```
+wit  authorize-write: func(file: file-ref, persist: bool) -> result<string, string>
+rust tessoa_plugin_sdk::refs::authorize_write(file: FileRef, persist: bool) -> Result<String, String>
+ts   tessoa.refs.authorizeWrite(file: FileRef, persist: boolean): string
+```
+
+Ask for a separate grant to replace just this file. A persistent grant
+requires explicit consent. A followed file or attachment is never writable.
+
+Permission: `files.write-selected`.
+
+### write
+
+```
+wit  write: func(file: file-ref, data: list<u8>, expected-revision: string) -> result<string, string>
+rust tessoa_plugin_sdk::refs::write(file: FileRef, data: &[u8], expected_revision: &str) -> Result<String, String>
+ts   tessoa.refs.write(file: FileRef, data: Uint8Array, expectedRevision: string): string
+```
+
+Replace the approved file only if the identity and version still match.
+Returns the new revision. Preserve edits when the call reports a conflict.
+
+Permission: `files.write-selected`.
+
+### revoke-write
+
+```
+wit  revoke-write: func(file: file-ref) -> result<_, string>
+rust tessoa_plugin_sdk::refs::revoke_write(file: FileRef) -> Result<(), String>
+ts   tessoa.refs.revokeWrite(file: FileRef): void
+```
+
+Drop the permission to save this file, including across restarts.
+
+Permission: none.
+
 ## Types
 
 ### file-ref
@@ -160,3 +259,13 @@ What happened to one file of a copy, a move or a delete.
 | `done` | none | Copied, moved, or moved to the recycle bin. |
 | `skipped` | `string` | Left alone, for example because the user cancelled. Carries the reason. |
 | `failed` | `string` | Failed. Carries the reason. |
+
+### related-file
+
+Record; Rust `RelatedFile`, TypeScript `RelatedFile`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | `string` |  |
+| `file` | `option<file-ref>` |  |
+| `status` | `string` |  |

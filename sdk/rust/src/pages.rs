@@ -86,6 +86,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub use crate::WorkspaceEvent;
 pub use crate::bindings::exports::tessoa::plugin::pages::{
     Accepts, Align, ButtonKind, Cell, CellText, ChoiceOption, Column, Date, Expander, Fit, ImageSrc, Justify, KeyPress,
     Link, MenuItem, Row, RowAction, Selection, SizeHint, SortState, Space, Span, TextAlign, TextSize, Tone,
@@ -110,6 +111,127 @@ pub type DialogId = u64;
 /// plugin's directory, or `Img::added(id)` for one the plugin made with
 /// [`crate::images::add`]. A plain `&str` works as a file too.
 pub type Img = ImageSrc;
+
+const ACTION_PREFIX: &str = "@tessoa.action/1\t";
+
+/// A user-rebindable action of a native page. Its id is stable across locales
+/// and versions. Use ASCII letters, digits, dots, underscores or dashes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PageAction {
+    pub id: String,
+    pub title: String,
+    pub key: Option<String>,
+    pub canvas: Option<String>,
+    pub repeat: bool,
+}
+
+impl PageAction {
+    /// Without a default key, users can still assign one in the host.
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            key: None,
+            canvas: None,
+            repeat: false,
+        }
+    }
+    /// The host's physical token, for example "Space" or "Shift+ArrowRight".
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+    /// Only while this canvas's image node has focus. Use the node key, not
+    /// the transient numeric canvas handle.
+    pub fn canvas(mut self, key: impl Into<String>) -> Self {
+        self.canvas = Some(key.into());
+        self
+    }
+    pub fn repeatable(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
+
+    fn declaration(&self) -> Option<String> {
+        let valid = |s: &str, limit| !s.trim().is_empty() && s.len() <= limit && !s.chars().any(char::is_control);
+        if !valid_action_id(&self.id)
+            || !valid(&self.title, 384)
+            || self.canvas.as_deref().is_some_and(|s| !valid(s, 256))
+            || self
+                .key
+                .as_deref()
+                .is_some_and(|s| !valid(s, 96) || action_key::parse(s).is_none())
+        {
+            return None;
+        }
+        Some(format!(
+            "{ACTION_PREFIX}{}\t{}\t{}\t{}\t{}",
+            self.id,
+            self.title.trim(),
+            self.key.as_deref().unwrap_or_default(),
+            self.canvas.as_deref().unwrap_or_default(),
+            u8::from(self.repeat)
+        ))
+    }
+}
+
+fn valid_action_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+#[path = "action_key.rs"]
+mod action_key;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionPhase {
+    Down,
+    Repeat,
+    Up,
+    Cancel,
+}
+
+/// Stop any continuous operation on both Up and Cancel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PageActionEvent {
+    pub id: String,
+    pub phase: ActionPhase,
+    pub canvas: Option<String>,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+impl PageActionEvent {
+    fn decode(k: &KeyPress) -> Option<Self> {
+        let mut fields = k.key.strip_prefix(ACTION_PREFIX)?.split('\t');
+        let id = fields.next()?;
+        let phase = match fields.next()? {
+            "down" => ActionPhase::Down,
+            "repeat" => ActionPhase::Repeat,
+            "up" => ActionPhase::Up,
+            "cancel" => ActionPhase::Cancel,
+            _ => return None,
+        };
+        let canvas = fields.next()?;
+        if fields.next().is_some() || !valid_action_id(id) || canvas.len() > 256 || canvas.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self {
+            id: id.into(),
+            phase,
+            canvas: (!canvas.is_empty()).then(|| canvas.into()),
+            ctrl: k.ctrl,
+            shift: k.shift,
+            alt: k.alt,
+            meta: k.meta,
+        })
+    }
+}
 
 /// What a page implements. One value of the type is one open page.
 pub trait Page: 'static {
@@ -145,6 +267,17 @@ pub trait Page: 'static {
     /// [`Event::Key`]; every other key works as elsewhere in tessoa.
     fn keys(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Up to 128 page-local or canvas-local shortcuts. Unlike logical keys,
+    /// the user can rebind each action independently.
+    fn actions(&self) -> Vec<PageAction> {
+        Vec::new()
+    }
+
+    /// A declared action started, repeated, ended or was cancelled.
+    fn on_action(&mut self, _event: PageActionEvent) -> Result<(), String> {
+        Ok(())
     }
 
     /// Bytes tessoa keeps for the page and hands back to [`Page::open`] after
@@ -208,6 +341,26 @@ pub trait Page: 'static {
     fn message(&mut self, data: &str) -> Result<(), String> {
         let _ = data;
         Err("this page takes no messages: implement Page::message".to_string())
+    }
+
+    /// Something happened on a canvas of this page: `canvas` is its number
+    /// ([`crate::canvas::Canvas::is`] tells which of the page's canvases it
+    /// is). Return `Ok(true)` when the page changed, and it renders again at
+    /// once; `Ok(false)` when nothing else changed, for instance after
+    /// drawing the canvas again with [`crate::canvas::Canvas::draw`], which
+    /// shows without a render. An `Err` goes to the plugin log; the page
+    /// stays open. The default hears nothing.
+    fn canvas_event(&mut self, canvas: u64, event: crate::canvas::CanvasEvent) -> Result<bool, String> {
+        let _ = (canvas, event);
+        Ok(false)
+    }
+
+    /// A workspace notification delivered through `workspace-events.notify`
+    /// for this page or for the plugin as a whole (`page == 0`). Every open
+    /// page renders again afterwards. By default open requests are
+    /// declined and all other notifications are ignored.
+    fn workspace_event(&mut self, event: crate::WorkspaceEvent) -> Result<(), String> {
+        event.decline_open()
     }
 }
 
@@ -1701,10 +1854,17 @@ pub mod __private {
         fn row_ids(&self, list: &str, start: usize, count: usize) -> Vec<String>;
         fn follow(&mut self, followed: &FollowState);
         fn message(&mut self, data: &str) -> Result<(), String>;
+        fn canvas_event(&mut self, canvas: u64, event: crate::canvas::CanvasEvent) -> Result<bool, String>;
+        fn workspace_event(&mut self, event: crate::WorkspaceEvent) -> Result<(), String>;
     }
 
     impl<P: Page> Erased for P {
         fn event(&mut self, event: Event) -> Result<(), String> {
+            if let Event::Key(press) = &event
+                && let Some(action) = PageActionEvent::decode(press)
+            {
+                return Page::on_action(self, action);
+            }
             Page::event(self, event)
         }
         fn render(&self) -> Node {
@@ -1714,7 +1874,14 @@ pub mod __private {
             Page::title(self)
         }
         fn keys(&self) -> Vec<String> {
-            Page::keys(self)
+            let mut keys = Page::keys(self);
+            keys.extend(
+                Page::actions(self)
+                    .into_iter()
+                    .take(128)
+                    .filter_map(|a| a.declaration()),
+            );
+            keys
         }
         fn save(&self) -> Option<Vec<u8>> {
             Page::save(self)
@@ -1730,6 +1897,12 @@ pub mod __private {
         }
         fn message(&mut self, data: &str) -> Result<(), String> {
             Page::message(self, data)
+        }
+        fn canvas_event(&mut self, canvas: u64, event: crate::canvas::CanvasEvent) -> Result<bool, String> {
+            Page::canvas_event(self, canvas, event)
+        }
+        fn workspace_event(&mut self, event: crate::WorkspaceEvent) -> Result<(), String> {
+            Page::workspace_event(self, event)
         }
     }
 
@@ -1830,6 +2003,15 @@ pub mod __private {
         result
     }
 
+    /// Something happened on a canvas of a page, to [`Page::canvas_event`].
+    /// Only the page's answer decides whether it renders again.
+    pub fn canvas_event(page: PageId, canvas: u64, event: crate::canvas::CanvasEvent) -> Result<bool, String> {
+        let mut open = take(page)?;
+        let result = open.page.canvas_event(canvas, event);
+        put(page, open);
+        result
+    }
+
     /// Rows of a list of a page, from [`Page::rows`].
     pub fn rows(page: PageId, list: &str, start: u32, count: u32) -> Result<Vec<wire::Row>, String> {
         let open = take(page)?;
@@ -1903,6 +2085,62 @@ pub mod __private {
         problems
     }
 
+    /// Deliver a workspace notification to `P` (when `page == 0`) and to the
+    /// targeted open page (or every open page when `page == 0`). Returns
+    /// `Ok(true)` when handled and pages should refresh, `Ok(false)` when a
+    /// closed page was targeted and the event was discarded.
+    fn deliver_workspace_event<P: crate::Plugin>(page: PageId, event: crate::WorkspaceEvent) -> Result<bool, String> {
+        if page == 0 {
+            let mut problems = Vec::new();
+            if let Err(e) = P::on_workspace_event(0, event.clone()) {
+                problems.push(e);
+            }
+            for open_page in open_pages() {
+                let Ok(mut open) = take(open_page) else { continue };
+                let result = open.page.workspace_event(event.clone());
+                put(open_page, open);
+                if let Err(e) = result {
+                    problems.push(format!("page {open_page}: {e}"));
+                }
+            }
+            if problems.is_empty() {
+                Ok(true)
+            } else {
+                Err(problems.join("; "))
+            }
+        } else {
+            let Ok(mut open) = take(page) else {
+                return Ok(false);
+            };
+            let result = open.page.workspace_event(event);
+            put(page, open);
+            result.map(|()| true)
+        }
+    }
+
+    /// Handle `workspace-events.notify` for a plugin with pages.
+    pub fn workspace_event<P: crate::Plugin>(
+        page: PageId,
+        sequence: u64,
+        kind: String,
+        ids: Vec<u64>,
+        text: Vec<String>,
+        data: Vec<u8>,
+    ) -> Result<(), String> {
+        let event = crate::__exports::workspace_event(page, sequence, kind, ids, text, data);
+        match deliver_workspace_event::<P>(page, event) {
+            Ok(true) => {
+                refresh();
+                Ok(())
+            }
+            Ok(false) => Ok(()),
+            Err(e) => {
+                refresh();
+                Err(e)
+            }
+        }
+    }
+
     pub fn render(page: PageId) -> Result<wire::Tree, String> {
         let mut open = take(page)?;
         // A page that follows the selection hears of a change before it
@@ -1969,6 +2207,18 @@ pub mod __private {
 
         pub fn deliver_to_pages<P: crate::Plugin>(event: crate::PluginEvent) -> Vec<String> {
             deliver::<P>(event)
+        }
+
+        pub fn deliver_workspace_to_pages<P: crate::Plugin>(
+            page: PageId,
+            sequence: u64,
+            kind: String,
+            ids: Vec<u64>,
+            text: Vec<String>,
+            data: Vec<u8>,
+        ) -> Result<bool, String> {
+            let event = crate::__exports::workspace_event(page, sequence, kind, ids, text, data);
+            deliver_workspace_event::<P>(page, event)
         }
 
         /// Render without logging, for tests: the tree and the notes.
@@ -2042,7 +2292,21 @@ macro_rules! __export_pages {
                 }
             }
 
+            impl $crate::bindings::exports::tessoa::plugin::workspace_events::Guest for TessoaExportedPages {
+                fn notify(
+                    page: u64,
+                    sequence: u64,
+                    kind: String,
+                    ids: Vec<u64>,
+                    text: Vec<String>,
+                    data: Vec<u8>,
+                ) -> Result<(), String> {
+                    $crate::pages::__private::workspace_event::<TessoaCommands>(page, sequence, kind, ids, text, data)
+                }
+            }
+
             $crate::__tasks!(TessoaExportedPages; $($tasks)*);
+            $crate::__thumbnails!(TessoaExportedPages, TessoaCommands);
             $crate::__columns!(TessoaExportedPages; $($columns)*);
             $crate::__web_pages!(TessoaExportedPages);
 
@@ -2083,6 +2347,16 @@ macro_rules! __export_pages {
                 }
             }
 
+            impl $crate::bindings::exports::tessoa::plugin::canvas_events::Guest for TessoaExportedPages {
+                fn event(
+                    page: u64,
+                    canvas: u64,
+                    ev: $crate::bindings::exports::tessoa::plugin::canvas_events::CanvasEvent,
+                ) -> Result<bool, String> {
+                    $crate::pages::__private::canvas_event(page, canvas, ev)
+                }
+            }
+
             #[cfg(target_arch = "wasm32")]
             $crate::bindings::export_plugin!(TessoaExportedPages with_types_in $crate::bindings);
 
@@ -2092,9 +2366,11 @@ macro_rules! __export_pages {
             let _ = (
                 <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::plugin::Guest>::run_command,
                 <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::plugin::Guest>::on_event,
+                <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::workspace_events::Guest>::notify,
                 <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::task_runner::Guest>::run,
                 <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::columns::Guest>::values,
                 <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::pages::Guest>::open,
+                <TessoaExportedPages as $crate::bindings::exports::tessoa::plugin::canvas_events::Guest>::event,
             );
         };
     };
@@ -2123,7 +2399,7 @@ macro_rules! __commands_or_none {
 
 #[cfg(test)]
 mod tests {
-    use super::__private::testing::{deliver_to_pages, event_quietly, render_quietly};
+    use super::__private::testing::{deliver_to_pages, deliver_workspace_to_pages, event_quietly, render_quietly};
     use super::*;
 
     fn kinds(nodes: &[wire::Node]) -> Vec<(Option<u32>, &'static str, Option<&str>)> {
@@ -2875,6 +3151,11 @@ mod tests {
             }
         }
 
+        fn workspace_event(&mut self, event: WorkspaceEvent) -> Result<(), String> {
+            self.heard.push(format!("{event:?}"));
+            Ok(())
+        }
+
         fn render(&self) -> Node {
             col([
                 list(self.count).key("items"),
@@ -2985,6 +3266,7 @@ mod tests {
 
     thread_local! {
         static HEARD: RefCell<Vec<crate::PluginEvent>> = const { RefCell::new(Vec::new()) };
+        static WORKSPACE_HEARD: RefCell<Vec<(u64, crate::WorkspaceEvent)>> = const { RefCell::new(Vec::new()) };
     }
 
     impl crate::Plugin for Commands {
@@ -2994,6 +3276,11 @@ mod tests {
 
         fn on_event(event: crate::PluginEvent) {
             HEARD.with(|h| h.borrow_mut().push(event));
+        }
+
+        fn on_workspace_event(page: u64, event: crate::WorkspaceEvent) -> Result<(), String> {
+            WORKSPACE_HEARD.with(|h| h.borrow_mut().push((page, event)));
+            Ok(())
         }
     }
 
@@ -3046,5 +3333,122 @@ mod tests {
         event_quietly(43, wire::PageEvent::Click("x".into())).unwrap();
         __private::close(43);
         __private::close(44);
+    }
+
+    #[test]
+    fn workspace_events_route_to_pages_and_discard_closed_pages() {
+        WORKSPACE_HEARD.with(|h| h.borrow_mut().clear());
+        open_page(51, "0");
+        open_page(52, "0");
+
+        assert_eq!(
+            deliver_workspace_to_pages::<Commands>(
+                0,
+                3,
+                "location".into(),
+                vec![1, 2, 3, 4],
+                vec!["folder".into(), "focus".into()],
+                Vec::new(),
+            ),
+            Ok(true)
+        );
+        assert_eq!(WORKSPACE_HEARD.with(|h| h.borrow().len()), 1);
+
+        assert_eq!(
+            deliver_workspace_to_pages::<Commands>(51, 9, "open".into(), Vec::new(), Vec::new(), vec![7, 8]),
+            Ok(true)
+        );
+        assert_eq!(
+            deliver_workspace_to_pages::<Commands>(999, 10, "open".into(), Vec::new(), Vec::new(), vec![1]),
+            Ok(false),
+            "events of a closed page are discarded"
+        );
+
+        let heard_of = |page: PageId| {
+            let (tree, _) = render_quietly(page);
+            tree.nodes
+                .iter()
+                .find_map(|n| match &n.kind {
+                    NodeKind::Text(t) if n.key.as_deref() == Some("heard") => Some(t.text.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(heard_of(51).contains("Location { snapshot:"));
+        assert!(heard_of(51).contains("Open { page: 51, request: 9, args: [7, 8] }"));
+        assert!(heard_of(52).contains("Location { snapshot:"));
+        assert!(!heard_of(52).contains("Open {"));
+
+        __private::close(51);
+        __private::close(52);
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn action_records_round_trip_through_the_existing_page_interface() {
+        struct Viewer(Vec<ActionPhase>);
+        impl Page for Viewer {
+            fn open(_: PageId, _: Option<Vec<u8>>, _: Option<Vec<u8>>) -> Self {
+                Self(Vec::new())
+            }
+            fn render(&self) -> Node {
+                unreachable!()
+            }
+            fn keys(&self) -> Vec<String> {
+                vec!["+".into()]
+            }
+            fn actions(&self) -> Vec<PageAction> {
+                vec![
+                    PageAction::new("pan", "Pan")
+                        .key("Shift+ArrowRight")
+                        .canvas("screen")
+                        .repeatable(),
+                    PageAction::new("play", "Play"),
+                    PageAction::new("bad", "Bad\tTitle"),
+                    PageAction::new("secret", "Secret").key("Ctrl+Shift+KeyT"),
+                    PageAction::new("typo", "Typo").key("ArrowRt"),
+                ]
+            }
+            fn on_action(&mut self, e: PageActionEvent) -> Result<(), String> {
+                assert_eq!(e.id, "pan");
+                assert_eq!(e.canvas.as_deref(), Some("screen"));
+                assert!(e.shift && !e.ctrl);
+                self.0.push(e.phase);
+                Ok(())
+            }
+        }
+        let mut page = Viewer::open(1, None, None);
+        assert_eq!(
+            __private::Erased::keys(&page),
+            [
+                "+",
+                "@tessoa.action/1\tpan\tPan\tShift+ArrowRight\tscreen\t1",
+                "@tessoa.action/1\tplay\tPlay\t\t\t0"
+            ]
+        );
+        for phase in ["down", "repeat", "up", "down", "cancel"] {
+            let press = KeyPress {
+                key: format!("{ACTION_PREFIX}pan\t{phase}\tscreen"),
+                ctrl: false,
+                alt: false,
+                shift: true,
+                meta: false,
+            };
+            __private::Erased::event(&mut page, Event::Key(press)).unwrap();
+        }
+        assert_eq!(
+            page.0,
+            [
+                ActionPhase::Down,
+                ActionPhase::Repeat,
+                ActionPhase::Up,
+                ActionPhase::Down,
+                ActionPhase::Cancel
+            ]
+        );
     }
 }

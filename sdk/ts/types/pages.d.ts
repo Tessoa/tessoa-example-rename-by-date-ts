@@ -11,6 +11,33 @@
 // is as wide as its content, aligned to the start and not sortable; an image
 // is contained in its node.
 
+declare namespace tessoa.files {
+  /** Session notifications contain no paths. Re-read the listing or index on receipt. */
+  interface FolderChange {
+    root: number;
+    sequence: number;
+    kind: "folder-changed" | "folder-watch-ended" | "index-changed";
+  }
+  /** Stop listening by calling the returned function. To stop the host watch use watchFolder(root, false). */
+  function onFolderChanged(listener: (change: FolderChange) => void): () => void;
+}
+
+/** A fresh isolated worker renders a thumbnail for a file type chosen in tessoa. */
+declare namespace tessoa.thumbnails {
+  interface Sample {
+    extension: string;
+    size: number;
+    /** Up to the first 2 MiB. */
+    head: Uint8Array;
+    /** Up to the last 256 KiB, excluding bytes in head. */
+    tail: Uint8Array;
+    maxSide: number;
+  }
+  interface Image { width: number; height: number; rgba: Uint8Array; }
+  /** Return straight RGBA, or return nothing to use the normal thumbnail. */
+  function define(render: (sample: Sample) => Image | null | undefined | void): void;
+}
+
 declare namespace tessoa.pages {
   /**
    * A length: `"auto"`, as large as the content; `"fill"`, as large as the
@@ -635,6 +662,47 @@ declare namespace tessoa.pages {
     args: unknown;
   }
 
+  /** Where the pointer is on a canvas, and what is held. */
+  interface CanvasPointer {
+    /** In canvas pixels, as the commands are drawn. */
+    x: number;
+    y: number;
+    /** The id of the topmost hit area under the pointer; undefined outside every area. */
+    hit: string | undefined;
+    /** The button that went down or up, or that drags; undefined for `move` and `wheel`. */
+    button: "left" | "middle" | "right" | undefined;
+    ctrl: boolean;
+    shift: boolean;
+    alt: boolean;
+    /** The Command key on macOS, the Windows key on Windows. */
+    meta: boolean;
+  }
+
+  /**
+   * What the user did on a canvas, as `onCanvas` receives it. `enter` and
+   * `leave` name the hit area the pointer came over or left (`leave` comes
+   * before the next `enter`). `press`, `release`, `click` (left or middle
+   * button), `double-click` (after its second `click`) and `context` (the
+   * right button, in place of `click`) carry the pointer. A drag is
+   * `drag-start` (where the button went down), `drag-move` and `drag-end`
+   * (in place of `click`). `wheel` adds `dx` and `dy` in canvas pixels,
+   * positive to the right and down. `move` only reaches a canvas drawn after
+   * `wantMove()`.
+   */
+  type CanvasEvent =
+    | { type: "enter" | "leave"; hit: string }
+    | (CanvasPointer & {
+        type: "press" | "release" | "click" | "double-click" | "context" | "drag-start" | "drag-move" | "drag-end" | "move";
+      })
+    | (CanvasPointer & { type: "wheel"; dx: number; dy: number });
+
+  /** A follow selection change notification for a page. */
+  interface FollowChange {
+    selectionId: number;
+    reason: string;
+    file: tessoa.files.FileRef | undefined;
+  }
+
   /**
    * A kind of page. `S` is the page's state: a plain object that `open`
    * builds and the handlers change in place.
@@ -693,6 +761,23 @@ declare namespace tessoa.pages {
      * `save` returns.
      */
     onMessage?(state: S, data: string): void;
+    /**
+     * Something happened on a canvas of the page (`@tessoa/plugin-sdk/canvas`):
+     * `canvas` is its number, `event` what the user did. The page renders
+     * again afterwards unless this returns `false`: return `false` when only
+     * the canvas changed and was drawn again, which shows without a render.
+     * Unlike other events, it does not render the plugin's other pages.
+     */
+    onCanvas?(state: S, canvas: number, event: CanvasEvent): boolean | void;
+    /**
+     * An open request was sent to this already open page. Returning a boolean
+     * automatically answers the request through `tessoa.pagesHost.answerOpen`.
+     */
+    onOpenRequest?(state: S, args: unknown, request: number): boolean | void | Promise<boolean | void>;
+    /** A follow selection change notification for this page. */
+    onFollowChanged?(state: S, change: FollowChange): void;
+    /** Result of an open request sent to this page. */
+    onOpenResult?(state: S, request: number, status: string): void;
     /** The page closed. */
     close?(state: S): void;
   }
@@ -806,4 +891,28 @@ declare namespace tessoa.pages {
     /** The ids of the rows from `start`, at most `count`, for the tree node's `rowId`. */
     rowIds(start: number, count: number): string[];
   }
+}
+
+declare namespace tessoa.locations {
+  /**
+   * Subscribe to active location changes. Returns a function that removes the
+   * listener.
+   */
+  function onChanged(listener: (snapshot: Snapshot) => void): () => void;
+}
+
+declare namespace tessoa.refs {
+  /** A change reported for a watched file reference. */
+  interface RefChange {
+    file: FileRef;
+    reason: string;
+    revision: string;
+    sequence: number;
+  }
+
+  /**
+   * Subscribe to changes on watched file references. Returns a function that
+   * removes the listener.
+   */
+  function onChanged(listener: (change: RefChange) => void): () => void;
 }

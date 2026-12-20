@@ -108,6 +108,13 @@ pub trait WebPage: 'static {
         Ok(())
     }
 
+    /// A workspace notification addressed to this web page or to the plugin as
+    /// a whole. By default open requests are declined and all other
+    /// notifications are ignored.
+    fn workspace_event(&mut self, _content: &mut Content, event: crate::WorkspaceEvent) -> Result<(), String> {
+        event.decline_open()
+    }
+
     /// A value kept beside the web content's state, handed to `open`.
     fn save(&self) -> Option<Value> {
         None
@@ -174,6 +181,22 @@ impl Content {
     /// Send JSON text to the web content.
     pub fn post_text(&self, json: &str) {
         crate::web_host::post(self.id, json);
+    }
+
+    /// Queue one binary block of at most 1 MiB for this web page and return its
+    /// temporary URL.
+    pub fn post_binary(&self, task: u64, data: &[u8]) -> Result<String, String> {
+        crate::web_host::post_binary(self.id, task, data)
+    }
+
+    /// Reserve a single same-origin PUT upload URL for this web page.
+    pub fn prepare_upload(&self, task: u64) -> Result<String, String> {
+        crate::web_host::prepare_upload(self.id, task)
+    }
+
+    /// Consume the binary block uploaded for `task` once.
+    pub fn take_binary(&self, task: u64) -> Result<Vec<u8>, String> {
+        crate::web_host::take_binary(self.id, task)
     }
 }
 
@@ -425,6 +448,10 @@ impl<T: WebPage> Page for Web<T> {
         } else {
             self.logic.message(&mut self.content, message)
         }
+    }
+
+    fn workspace_event(&mut self, event: crate::WorkspaceEvent) -> Result<(), String> {
+        self.logic.workspace_event(&mut self.content, event)
     }
 }
 

@@ -21,10 +21,36 @@ user's plugin or is installed anywhere: when the user asks for a plugin that an
 example already does, build it in this project all the same, starting from that
 example.
 
+## Check the request first
+
+For workspace functions use `api = "tessoa:plugin@0.2.3"` and runner 0.2.4 or later.
+Set `min-host = "0.34.0"` for plugins that depend on these functions. Check
+`workspace.v1` support and handle missing permissions at the point of use.
+
+Look up each essential action in `sdk/docs/guide/capabilities.md` or use
+`tessoa-plugin capabilities <words> --json` with a current tool. Distinguish a
+plugin operation from a feature of tessoa itself, a preview provider or an
+external program. Check the host, runner, kit, platform, call site and
+permissions separately. Missing evidence means unverified. Even a supported
+call can be refused at run time. Only use functions from this kit's API.
+
+For reversible choices such as layout, start with a working default. Resolve
+questions that affect file changes, sending data, formats or feasibility before
+building. Test the original action with a small sample in the requested format.
+If an alternative cannot do the essential part, describe that gap.
+
+For a file viewer, thumbnail renderer or local library, see
+`sdk/docs/guide/files.md` under "File integrations".
+The user chooses preview, default open in tessoa and icon providers
+separately. Request read-only folder access from a command or page,
+then ask separately for a watch or an index. Cache only reproducible
+data from authorized durable refs. Keep the normal file picker usable
+if an integration is unavailable or the user declines.
+
 ## Steps
 
-1. Pick the language. TypeScript is enough for most plugins that rename, filter or
-   label files. Pick Rust when the task is heavy computation or needs a crate.
+1. Pick the language. TypeScript is enough for most plugins that rename or
+   filter files. Pick Rust when the task is heavy computation or needs a crate.
 2. Run the setup script for that language. On Windows:
    `powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Lang ts` (or
    `-Lang rust`); elsewhere: `bash scripts/setup.sh --lang ts` (or `--lang rust`).
@@ -71,9 +97,12 @@ example.
    TypeScript project runs `npm install` by itself.
 9. Describe the plugin in `README.md`: each command and page, where it appears,
    what it does and the permissions it asks for. The package includes this file.
-10. Run `tessoa-plugin package`. It writes `dist/<id>-<version>.zip` and refuses a
-    plugin that uses a function it did not declare.
-11. Run `tessoa-plugin install`. It hands the project to the running tessoa, which
+10. Run `tessoa-plugin check`, then `tessoa-plugin package --no-build --json` to
+    package the tested files. Verify the intended project, plugin id, version,
+    output and SHA-256 using the same tool's `verify-package` command
+    ([CLI guide](docs/guide/cli.md#verify-a-delivery)). After any source change,
+    build and test again.
+11. Run `tessoa-plugin install --no-build`. It hands the project to the running tessoa, which
     asks the user to confirm the permissions the first time and reloads the plugin
     after every later build.
 12. Tell the user where to find the command or page in tessoa and what they should
@@ -88,6 +117,8 @@ be found or is too old, say so; do not work around it.
 | Command | Use |
 |---|---|
 | `tessoa-plugin doctor` | Check the toolchain and the project. |
+| `tessoa-plugin capabilities [words]` | Search released capabilities before building. |
+| `tessoa-plugin verify-package <zip> --id <id> --plugin-version <version> --sha256 <hash>` | Compare the zip with the tested project and the packaging receipt. |
 | `tessoa-plugin check` | Report what the manifest gets wrong without stopping the plugin: a theme, a page icon. |
 | `tessoa-plugin build` | Build and audit. |
 | `tessoa-plugin test` | Run the scenarios. |
@@ -207,12 +238,49 @@ command for an action on the selected files. A plugin can have both.
   `--steps <scenario>`, whenever a check fails or the page may not look as
   intended.
 
+### Canvases
+
+A chart, a gauge, a diagram, a node graph or a game board is drawn on a
+canvas: a picture of drawing commands that tessoa paints in the page, in the
+theme's colours. Read `sdk/docs/guide/canvas.md` first; `examples/bar-chart-ts`
+and `bar-chart-rs` are a chart with tooltips and a selection,
+`examples/node-graph-ts` nodes to drag and zoom.
+
+- Write `api = "tessoa:plugin@0.2.2"` in `plugin.toml`. Canvases need tessoa
+  0.33.2 or later; on an older one the page opens and shows a line asking for
+  a newer tessoa in place of the canvas. Tell the user which version it needs.
+- TypeScript: `import { canvas, CanvasView, token } from "@tessoa/plugin-sdk/canvas"`;
+  each command is one object, `g.rect({ x, y, w, h, fill: "accent" })`. Rust:
+  `tessoa_plugin_sdk::canvas::{Canvas, token}`; each command is a method with
+  its options chained, `g.rect(x, y, w, h).fill(token("accent"))`.
+- Make the canvas once in `open` and keep it in the state; remove it in
+  `close` (Rust: it goes with the page). Draw it in `open` and in handlers;
+  `render` only shows it, `<CanvasView key="chart" canvas={s.chart} />` (Rust
+  `self.chart.node().key("chart")`).
+- Colour with the theme's names (`surface`, `border`, `text`, `text-dim`,
+  `accent`, `danger`, `background`), `token("accent", 0.5)` for a faint one.
+  A shape without a fill paints nothing.
+- Mark what the user points at with `hit` areas, each with an id, and put
+  values in their `tooltip`: tessoa shows tooltips and pointers by itself.
+  Make the areas generous: a whole column for a bar, a wide band for a thin
+  line.
+- `onCanvas(state, canvas, event)` (Rust `Page::canvas_event`) returns
+  `false` when only the canvas changed and was drawn again, `true` when the
+  rest of the page changed. `move` events come only after `g.wantMove()`;
+  use `enter` and `leave` instead where they do.
+- The wheel reaches the canvas only when it is not inside a node that
+  scrolls. A right click is the plugin's (`context`), then the node's `menu`
+  opens. A canvas takes no keys: give every action a button or a declared
+  key too.
+- Test it with `canvas-event`, `expect-canvas` and `expect-rendered` in page
+  scenarios.
+
 ### Web pages
 
 A web page is a page whose content is HTML, CSS and scripts the plugin
-brings. Write one only for what nodes cannot draw (a chart, a canvas, an
-editor of rich text, a JavaScript library that does the job), and say so to
-the user: a page of nodes looks and behaves like tessoa and costs almost no
+brings. Write one only for what neither nodes nor a canvas can do (an editor
+of rich text, a JavaScript library that does the job), and say so to the
+user: a page of nodes looks and behaves like tessoa and costs almost no
 memory; a web page costs tens of megabytes and only looks roughly like
 tessoa.
 
@@ -245,7 +313,9 @@ changing course later means rewriting the page.
   start it with `tessoa.tasks.start`, and show its handle's `progress` and `state`
   on the page. The task runs in another instance of the plugin: pass what it needs
   in its input. Report progress after every item and check `task.cancelled`
-  between items. After `await task.done` a page's handler cannot ask the user or
+  between items. A task in kit 0.2.4 can also call `task.checkpoint()`
+  after releasing each batch to support pause and resume. Stop on false.
+  After `await task.done` a page's handler cannot ask the user or
   go to the network any more: ask before, in a later handler, or in the task. Read
   `sdk/docs/guide/tasks.md`; `examples/hash-files-rs` is a command whose task hashes
   the selected files and saves a report in a folder the user picks.
@@ -268,6 +338,7 @@ Columns for tessoa's file list are in `sdk/docs/guide/columns.md`
 |---|---|
 | Every function, per interface | `sdk/docs/api/README.md` and the pages it links |
 | Pages: the nodes, controls, keys, files, both languages | `sdk/docs/guide/pages.md` |
+| Canvases: charts, diagrams, pictures drawn with commands, their events | `sdk/docs/guide/canvas.md` |
 | Web pages: HTML, CSS and scripts in place of nodes | `sdk/docs/guide/web-pages.md` |
 | Lists, tables, trees, rows, selection, `TreeModel` | `sdk/docs/guide/lists.md` |
 | Tasks: long work, progress, cancelling | `sdk/docs/guide/tasks.md` |
@@ -275,8 +346,11 @@ Columns for tessoa's file list are in `sdk/docs/guide/columns.md`
 | Columns in tessoa's file list | `sdk/docs/guide/columns.md` |
 | Settings tessoa shows and keeps | `sdk/docs/guide/settings.md` |
 | Picking files, creating files in a picked folder | `sdk/docs/guide/files.md` |
+| Thumbnail providers, file viewers, read-only folders, indexing and cache | `sdk/docs/guide/files.md` and `sdk/docs/guide/manifest.md` |
 | The manifest keys | `sdk/docs/guide/manifest.md` |
 | Permissions and what each allows | `sdk/docs/guide/permissions.md` |
+| Workspace file grants, resources, events and fallback | `sdk/docs/guide/workspace.md` |
+| Released capabilities, minimum versions and fallbacks | `sdk/docs/guide/capabilities.md` |
 | Scenario files | `sdk/docs/guide/testing.md` |
 | Commands in detail | `sdk/docs/guide/cli.md` |
 | TypeScript specifics | `sdk/docs/guide/typescript.md` |

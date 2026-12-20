@@ -81,6 +81,67 @@ changes, tessoa renders the page again.
 
 Permission: none.
 
+### pin
+
+```
+wit  pin: func(page: page-id, file: file-ref) -> result<_, string>
+rust tessoa_plugin_sdk::pages_host::pin(page: PageId, file: FileRef) -> Result<(), String>
+ts   tessoa.pagesHost.pin(page: PageId, file: FileRef): void
+```
+
+Fix a following page on one file. The host chip can restore following.
+
+Permission: none.
+
+### pause-follow
+
+```
+wit  pause-follow: func(page: page-id, until-selection: bool) -> result<_, string>
+rust tessoa_plugin_sdk::pages_host::pause_follow(page: PageId, until_selection: bool) -> Result<(), String>
+ts   tessoa.pagesHost.pauseFollow(page: PageId, untilSelection: boolean): void
+```
+
+Ignore changes until the next deliberate selection or an explicit resume.
+
+Permission: none.
+
+### resume-follow
+
+```
+wit  resume-follow: func(page: page-id) -> result<_, string>
+rust tessoa_plugin_sdk::pages_host::resume_follow(page: PageId) -> Result<(), String>
+ts   tessoa.pagesHost.resumeFollow(page: PageId): void
+```
+
+Resume the current binding without changing its source.
+
+Permission: none.
+
+### open-request
+
+```
+wit  open-request: func(page: page-id, args: list<u8>) -> result<u64, string>
+rust tessoa_plugin_sdk::pages_host::open_request(page: PageId, args: &[u8]) -> Result<u64, String>
+ts   tessoa.pagesHost.openRequest(page: PageId, args: Uint8Array): number
+```
+
+Send arguments to an already open page. The latest request wins.
+The result identifies the request, not completion of loading.
+
+Permission: none.
+
+### answer-open
+
+```
+wit  answer-open: func(page: page-id, request: u64, accepted: bool) -> result<_, string>
+rust tessoa_plugin_sdk::pages_host::answer_open(page: PageId, request: u64, accepted: bool) -> Result<(), String>
+ts   tessoa.pagesHost.answerOpen(page: PageId, request: number, accepted: boolean): void
+```
+
+Acknowledge or reject an open request. Stale requests report superseded.
+
+Permission: none.
+
 ## Types
 
 ### file-ref

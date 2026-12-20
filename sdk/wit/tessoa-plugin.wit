@@ -4,8 +4,10 @@
 // selected; pages: whole tabs, or sections of the sidebar, that a plugin
 // describes and tessoa draws; long tasks that run beside the pages; columns
 // for tessoa's file list; settings that tessoa shows and keeps;
-// connections to the websites a plugin lists; and, from 0.2.1, pages whose
-// content is a web page the plugin brings, talking to it in messages.
+// connections to the websites a plugin lists; from 0.2.1, pages whose
+// content is a web page the plugin brings, talking to it in messages; and,
+// from 0.2.2, canvases: pictures a page draws with commands and tessoa
+// paints, with areas that answer the pointer.
 //
 // Rules that every interface here follows:
 //
@@ -28,7 +30,7 @@
 //   is why every error type has a case that carries a message: reasons that
 //   later versions add arrive there.
 
-package tessoa:plugin@0.2.1;
+package tessoa:plugin@0.2.3;
 
 /// Plugin log. Lines go to the plugin log panel and the plugin log file.
 /// Available without declaring a permission.
@@ -217,6 +219,112 @@ interface files {
     /// call it.
     /// Requires the `files.create` permission.
     create-file-start: func(folder: folder, path: string, data: list<u8>) -> result<u64, error>;
+
+    /// Pass a command handle to an open page of this plugin. The returned
+    /// read-only reference expires with the page. It grants no directory access.
+    handoff: func(page: u64, handle: handle) -> result<file-ref, string>;
+
+    /// The file name relative to the common directory of an explicit selection,
+    /// if the files were handed over together and the directory is unambiguous.
+    relative-path: func(handle: handle) -> option<string>;
+
+    /// A temporary URL in the web page's own origin. Use a fresh nonzero task
+    /// number per load. Cancel it when superseded. Never store or log the URL.
+    expose: func(page: u64, file: file-ref, task: u64) -> result<string, string>;
+
+    /// Cancel all resources and pending binary transfers of this page and task.
+    cancel: func(page: u64, task: u64) -> result<_, string>;
+
+    /// A separate, session-only, read-only folder chosen in the host.
+    /// Its id cannot be used for creation, or in place of a file reference.
+    record read-folder {
+        id: u64,
+        name: string,
+    }
+
+    record folder-entry {
+        /// Relative to the chosen root, with forward slashes.
+        path: string,
+        is-dir: bool,
+        size: u64,
+        modified-ms: s64,
+    }
+
+    record folder-page {
+        entries: list<folder-entry>,
+        /// Opaque cursor. Zero means there is no next page.
+        next: u64,
+        skipped: u32,
+    }
+
+    record folder-file {
+        /// Only read-in-folder and close-in-folder accept this id.
+        id: u64,
+        size: u64,
+        revision: string,
+    }
+
+    /// Ask the user to select and confirm a local folder. Requires files.read-folder.
+    pick-read-folder: func() -> result<read-folder, string>;
+    /// Read grants belonging to this plugin instance in this session.
+    read-folders: func() -> result<list<read-folder>, string>;
+    /// Begin with path "" for the root, cursor 0. Limit 0 selects 200, maximum 500.
+    list-folder: func(root: u64, path: string, cursor: u64, limit: u32) -> result<folder-page, string>;
+    /// Open an existing file beneath a granted root. The handle is bound to the current version.
+    open-in-folder: func(root: u64, path: string) -> result<folder-file, string>;
+    /// Read at most 256 KiB. Changed or revoked files fail closed.
+    read-in-folder: func(file: u64, offset: u64, length: u32) -> result<list<u8>, string>;
+    close-in-folder: func(file: u64) -> result<_, string>;
+    /// Ask for change notifications. A folder-changed event invalidates the whole listing.
+    watch-folder: func(root: u64, enable: bool) -> result<_, string>;
+    /// Revoke the grant and discard its open files, cursors, watch and index.
+    release-read-folder: func(root: u64) -> result<_, string>;
+
+    record index-page {
+        status: string,
+        version: u64,
+        scanned: u32,
+        skipped: u32,
+        failed: u32,
+        entries: list<folder-entry>,
+        /// Offset for the next page, zero at the end.
+        next: u32,
+    }
+
+    /// Start a user-visible background metadata scan. Also requires files.index-folder.
+    start-index: func(root: u64) -> result<_, string>;
+    /// Pause, resume or cancel this plugin's scan. Actions are "pause", "resume" and "cancel".
+    control-index: func(root: u64, action: string) -> result<_, string>;
+    /// Request version 0 for the latest snapshot. Pass its version and next offset to continue.
+    index-page-at: func(root: u64, version: u64, start: u32, limit: u32) -> result<index-page, string>;
+
+    /// Ask to enable a private, discardable cache for this installation. Requires files.cache.
+    cache-enable: func() -> result<_, string>;
+    /// Include all input file references and a parser version in the key. A miss returns none.
+    cache-get: func(sources: list<file-ref>, key: string) -> result<option<list<u8>>, string>;
+    /// Only store reproducible results. Up to 8 MiB per entry, 256 MiB per plugin.
+    cache-put: func(sources: list<file-ref>, key: string, data: list<u8>) -> result<_, string>;
+    /// Disable this plugin's cache and discard all its entries.
+    cache-clear: func() -> result<_, string>;
+
+    record folder-result {
+        path: string,
+        status: string,
+    }
+
+    /// Preview the plan in tessoa, then create empty folders below the picked
+    /// destination if the user agrees. No files or placeholders are created.
+    create-folders: func(folder: folder, paths: list<string>) -> result<list<folder-result>, string>;
+
+    /// Start a new file under a picked destination. This never replaces a file.
+    create-writer: func(folder: folder, path: string) -> result<u64, string>;
+    /// Append one chunk of at most one MiB in order. Returns the total bytes.
+    append-writer: func(writer: u64, data: list<u8>) -> result<u64, string>;
+    /// Publish the completed file and return its reference.
+    finish-writer: func(writer: u64) -> result<file-ref, string>;
+    /// Drop an unfinished file, even if no chunks have arrived.
+    cancel-writer: func(writer: u64) -> result<_, string>;
+
 }
 
 /// Files the host keeps for the plugin. Every function works on references
@@ -288,6 +396,33 @@ interface refs {
     /// call.
     /// Requires the `files.delete` permission.
     trash: func(refs: list<file-ref>) -> result<u64, error>;
+
+    record related-file {
+        path: string,
+        file: option<file-ref>,
+        status: string,
+    }
+
+    /// Ask the user for named attachments under the original document's
+    /// directory. Approval of one path never approves another path.
+    resolve-related: func(base: file-ref, paths: list<string>) -> result<list<related-file>, string>;
+    /// Resolve a single attachment, read-only, with the same rules.
+    resolve-relative: func(base: file-ref, path: string) -> result<file-ref, string>;
+    /// An opaque identity scoped to this plugin. Never a path or a grant.
+    identity: func(file: file-ref) -> result<string, string>;
+    /// The current version, for comparison or a conditional save.
+    revision: func(file: file-ref) -> result<string, string>;
+    /// Start or stop receiving changes while the reference is valid.
+    watch: func(file: file-ref, enabled: bool) -> result<_, string>;
+    /// Ask for a separate grant to replace just this file. A persistent grant
+    /// requires explicit consent. A followed file or attachment is never writable.
+    authorize-write: func(file: file-ref, persist: bool) -> result<string, string>;
+    /// Replace the approved file only if the identity and version still match.
+    /// Returns the new revision. Preserve edits when the call reports a conflict.
+    write: func(file: file-ref, data: list<u8>, expected-revision: string) -> result<string, string>;
+    /// Drop the permission to save this file, including across restarts.
+    revoke-write: func(file: file-ref) -> result<_, string>;
+
 }
 
 /// The plugin's own storage: keys and values that survive restarts, are
@@ -323,6 +458,10 @@ interface clipboard {
     /// Put text on the clipboard.
     /// Requires the `clipboard.write` permission.
     write-text: func(text: string) -> result<_, error>;
+
+    /// Copy a PNG after a user action. At most eight MiB of encoded data.
+    write-image: func(png: list<u8>) -> result<_, string>;
+
 }
 
 /// The plugin's settings: the options `[[settings]]` in `plugin.toml`
@@ -493,6 +632,10 @@ interface task {
     /// Whether the task was cancelled. A worker checks between items, cleans
     /// up and returns.
     cancelled: func() -> bool;
+
+    /// Cooperate with the task island's pause and resume controls. Call between
+    /// chunks, after releasing resources. Returns false if the task was cancelled.
+    checkpoint: func() -> result<bool, string>;
 }
 
 /// What every plugin exports.
@@ -642,6 +785,19 @@ interface pages-host {
     /// when the page does not follow, or tessoa has not said yet. When it
     /// changes, tessoa renders the page again.
     followed: func(page: page-id) -> option<follow-state>;
+
+    /// Fix a following page on one file. The host chip can restore following.
+    pin: func(page: page-id, file: file-ref) -> result<_, string>;
+    /// Ignore changes until the next deliberate selection or an explicit resume.
+    pause-follow: func(page: page-id, until-selection: bool) -> result<_, string>;
+    /// Resume the current binding without changing its source.
+    resume-follow: func(page: page-id) -> result<_, string>;
+    /// Send arguments to an already open page. The latest request wins.
+    /// The result identifies the request, not completion of loading.
+    open-request: func(page: page-id, args: list<u8>) -> result<u64, string>;
+    /// Acknowledge or reject an open request. Stale requests report superseded.
+    answer-open: func(page: page-id, request: u64, accepted: bool) -> result<_, string>;
+
 }
 
 /// What a plugin with pages exports. A page is a whole tab, or a section of
@@ -1352,6 +1508,586 @@ interface pages {
     row-ids: func(page: page-id, %list: string, start: u32, count: u32) -> result<list<string>, string>;
 }
 
+/// Canvases: pictures a page draws with commands, which tessoa paints with
+/// its own renderer, sharp at any scale and in the colours of the theme. A
+/// canvas shows in an `image` node, as `image-src::added` with the canvas's
+/// number; the node's size and `fit` place it as they place an image. The
+/// numbers come from the same series as those of `images` and, like them,
+/// are valid until the plugin stops.
+///
+/// Coordinates are canvas pixels from the top left corner, `y` growing
+/// down; angles are radians, 0 pointing right and growing clockwise.
+/// Commands are painted in their order, later ones on top. `hit` commands
+/// paint nothing: they mark areas where tessoa shows a tooltip and a
+/// pointer of the plugin's choice, and which events name (`canvas-events`).
+/// Available without declaring a permission.
+interface canvas {
+    variant error {
+        /// The drawing goes beyond a limit of `draw`, or the plugin has 64
+        /// canvases already. Carries the reason.
+        too-large(string),
+        /// The number is not a canvas of this plugin, or it was removed.
+        unknown(u64),
+        /// A command holds something tessoa cannot paint: a number that is
+        /// not finite or is beyond 100,000, a colour name it does not know,
+        /// a path that does not start with `move-to`. Carries the reason.
+        invalid(string),
+        /// This tessoa is too old to paint canvases, or the call was made
+        /// where there are none. Carries the reason.
+        unsupported(string),
+        /// Any other reason. Carries it.
+        other(string),
+    }
+
+    /// A colour.
+    variant color {
+        /// `0xrrggbbaa`: red, green, blue and opacity, so `0x2f6fdfff` is
+        /// an opaque blue and `0x2f6fdf40` the same blue, faint.
+        rgba(u32),
+        /// A colour of the page's theme, by name: `background`, `surface`,
+        /// `border`, `text`, `text-dim`, `accent` or `danger`. tessoa looks
+        /// it up when it paints, so the canvas follows a change of theme
+        /// without being drawn again.
+        token(string),
+        /// A colour of the theme, named as for `token`, at an opacity from
+        /// 0 (none) to 255 (opaque).
+        token-alpha(tuple<string, u8>),
+    }
+
+    /// A line along the inside of the edge of a rectangle or a circle, as
+    /// a CSS `border`.
+    record outline {
+        /// Greater than 0.
+        width: f32,
+        color: color,
+    }
+
+    /// A soft shadow under a rectangle or a circle, falling straight down.
+    record shadow {
+        /// How far below the shape.
+        offset: f32,
+        /// How far it fades out; 0 for a sharp edge.
+        blur: f32,
+        color: color,
+    }
+
+    /// How a rectangle or a circle is painted.
+    record paint {
+        /// None leaves the inside empty.
+        fill: option<color>,
+        outline: option<outline>,
+        shadow: option<shadow>,
+    }
+
+    record rect-op {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        /// The radius of the corners, at most half the shorter side; 0 for
+        /// square corners.
+        radius: f32,
+        paint: paint,
+    }
+
+    /// A straight line with round ends.
+    record line-op {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        /// Greater than 0.
+        width: f32,
+        color: color,
+    }
+
+    /// A ring, or a part of one: what lies between `inner` and `outer`
+    /// from the centre, from the angle `start` through `sweep` (negative
+    /// goes counter-clockwise). A pie slice has `inner` 0; a whole ring
+    /// sweeps `2π`.
+    record arc-op {
+        cx: f32,
+        cy: f32,
+        inner: f32,
+        outer: f32,
+        start: f32,
+        sweep: f32,
+        color: color,
+    }
+
+    record circle-op {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        paint: paint,
+    }
+
+    record point {
+        x: f32,
+        y: f32,
+    }
+
+    /// A curve with one control point.
+    record quad-seg {
+        cx: f32,
+        cy: f32,
+        x: f32,
+        y: f32,
+    }
+
+    /// A curve with two control points.
+    record cubic-seg {
+        c1x: f32,
+        c1y: f32,
+        c2x: f32,
+        c2y: f32,
+        x: f32,
+        y: f32,
+    }
+
+    /// Part of an ellipse, as SVG's `A` command draws it.
+    record arc-seg {
+        rx: f32,
+        ry: f32,
+        /// The turn of the ellipse's x axis.
+        rotation: f32,
+        /// The longer of the two arcs that join the points.
+        large-arc: bool,
+        /// The arc that turns clockwise from the start, SVG's sweep flag.
+        clockwise: bool,
+        x: f32,
+        y: f32,
+    }
+
+    /// One segment of a path. A path is one or more figures, each started
+    /// by `move-to`; the first segment must be one. Every other segment
+    /// goes from where the last one ended to its own end point.
+    variant path-seg {
+        /// Start a figure at the point, without drawing.
+        move-to(point),
+        /// A straight line to the point.
+        line-to(point),
+        /// A curve to `x`, `y` bent towards one control point.
+        quad-to(quad-seg),
+        /// A curve to `x`, `y` bent towards two control points.
+        cubic-to(cubic-seg),
+        /// Part of an ellipse to `x`, `y`.
+        arc-to(arc-seg),
+        /// Close the figure with a straight line back to its start.
+        close,
+    }
+
+    /// Which parts of a path are inside where its figures overlap, as in
+    /// SVG.
+    enum fill-rule {
+        nonzero,
+        even-odd,
+    }
+
+    enum line-cap {
+        butt,
+        round,
+        square,
+    }
+
+    enum line-join {
+        miter,
+        round,
+        bevel,
+    }
+
+    /// A line along a path, centred on it.
+    record stroke {
+        /// Greater than 0.
+        width: f32,
+        color: color,
+        /// The ends of figures that are not closed.
+        cap: line-cap,
+        /// The corners.
+        join: line-join,
+    }
+
+    /// A shape of lines and curves.
+    record path-op {
+        /// At most 10,000.
+        segs: list<path-seg>,
+        /// None leaves the inside empty.
+        fill: option<color>,
+        fill-rule: fill-rule,
+        /// None draws no line.
+        stroke: option<stroke>,
+    }
+
+    /// Where `x` is on a line of text.
+    enum align-x {
+        left,
+        center,
+        right,
+    }
+
+    /// Where `y` is on a line of text.
+    enum align-y {
+        top,
+        middle,
+        baseline,
+        bottom,
+    }
+
+    enum font-weight {
+        normal,
+        medium,
+        bold,
+    }
+
+    /// One line of text in tessoa's font.
+    record text-op {
+        x: f32,
+        y: f32,
+        /// One line, at most 4 KiB.
+        text: string,
+        /// The font size, greater than 0 and at most 1000.
+        size: f32,
+        color: color,
+        align-x: align-x,
+        align-y: align-y,
+        weight: font-weight,
+        /// In a font whose digits all have the same width, so that numbers
+        /// in a column line up.
+        mono: bool,
+    }
+
+    /// Where an image comes from, as for an `image` node. A canvas cannot
+    /// show a canvas.
+    variant image-src {
+        /// A PNG, JPEG, GIF, WebP, BMP or SVG file in the plugin's
+        /// directory, written with `/`, such as `images/logo.png`.
+        file(string),
+        /// An image the plugin added with `images.add` or `images.add-rgba`.
+        added(u64),
+    }
+
+    /// An image, whole and keeping its shape, as large as fits the
+    /// rectangle and centred in it.
+    record image-op {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        src: image-src,
+    }
+
+    /// An icon of tessoa's icon set, in a square of `size` from its top
+    /// left corner. The names are those of `button-props.icon`; a name
+    /// tessoa does not know shows the puzzle piece.
+    record icon-op {
+        x: f32,
+        y: f32,
+        size: f32,
+        name: string,
+        color: color,
+    }
+
+    /// A rectangle.
+    record area {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    }
+
+    /// The pointer's shape.
+    enum cursor {
+        default,
+        pointer,
+        text,
+        crosshair,
+        move,
+        grab,
+        grabbing,
+        not-allowed,
+        ew-resize,
+        ns-resize,
+        nesw-resize,
+        nwse-resize,
+        help,
+    }
+
+    record circle-area {
+        cx: f32,
+        cy: f32,
+        r: f32,
+    }
+
+    /// A part of a ring, as `arc-op` draws it.
+    record arc-area {
+        cx: f32,
+        cy: f32,
+        inner: f32,
+        outer: f32,
+        start: f32,
+        sweep: f32,
+    }
+
+    /// The points less than half of `width` away from a straight line,
+    /// such as a thin line drawn with a wider area to aim at.
+    record line-area {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+    }
+
+    /// The shape of a `hit` area.
+    variant hit-shape {
+        /// A rectangle.
+        rect(area),
+        /// A disc.
+        circle(circle-area),
+        /// A part of a ring.
+        arc(arc-area),
+        /// Inside the path by the `nonzero` rule. At most 10,000 segments.
+        path(list<path-seg>),
+        /// Near a straight line.
+        line(line-area),
+    }
+
+    /// An area the pointer can be over. Where areas overlap, the one
+    /// written later is on top. `clip-push` does not limit them.
+    record hit-op {
+        /// Names the area in events, at most 128 bytes. Several areas may
+        /// share one.
+        id: string,
+        shape: hit-shape,
+        /// A line tessoa shows while the pointer rests on the area, at most
+        /// 1 KiB.
+        tooltip: option<string>,
+        /// The pointer's shape over the area; none keeps the arrow.
+        cursor: option<cursor>,
+    }
+
+    /// One drawing command.
+    variant op {
+        /// A rectangle, with or without round corners.
+        rect(rect-op),
+        /// A straight line.
+        line(line-op),
+        /// A ring or a part of one: a pie slice, a gauge.
+        arc(arc-op),
+        /// A circle.
+        circle(circle-op),
+        /// Lines and curves, filled, stroked or both.
+        path(path-op),
+        /// One line of text.
+        text(text-op),
+        /// An image.
+        image(image-op),
+        /// An icon of tessoa's icon set.
+        icon(icon-op),
+        /// Paint only inside the rectangle until the matching `clip-pop`.
+        /// Clips nest: each one is also within the ones before it.
+        clip-push(area),
+        /// End the latest `clip-push`.
+        clip-pop,
+        /// An area that answers the pointer; paints nothing.
+        hit(hit-op),
+    }
+
+    /// Make a canvas and return its number, for an `image` node and for
+    /// `draw`. It shows nothing until it is drawn. A plugin has at most 64
+    /// canvases at a time.
+    create: func() -> result<u64, error>;
+
+    /// Replace what a canvas shows. `width` and `height` are its size in
+    /// canvas pixels, from 1 to 16384; the `image` node scales it to fit,
+    /// as it would an image of that size. With `want-move`, the canvas
+    /// sends `move` events while the pointer moves over it; most do not
+    /// need them. At most 20,000 commands, of them at most 2,000 `text` and
+    /// 5,000 `hit`, and at most 1 MiB in all. A drawing that breaks a rule
+    /// is refused whole, and the canvas keeps what it showed.
+    draw: func(id: u64, width: f32, height: f32, want-move: bool, ops: list<op>) -> result<_, error>;
+
+    /// Remove a canvas. Nodes that still name it show an empty frame.
+    remove: func(id: u64);
+}
+
+/// What a plugin with canvases exports: what the user does on them. tessoa
+/// finds the `hit` area under the pointer itself and shows its tooltip and
+/// pointer without asking the plugin; it reports the buttons, the wheel,
+/// and the pointer entering and leaving areas. A plugin that does not
+/// export this hears nothing of its canvases.
+interface canvas-events {
+    use pages-host.{page-id};
+
+    enum mouse-button {
+        left,
+        middle,
+        right,
+    }
+
+    /// Where the pointer is, and what is held.
+    record pointer {
+        /// In canvas pixels, as the commands are drawn.
+        x: f32,
+        y: f32,
+        /// The id of the topmost `hit` area under the pointer; none outside
+        /// every area.
+        hit: option<string>,
+        /// The button that went down or up, or that drags; none for `move`
+        /// and `wheel`.
+        button: option<mouse-button>,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        /// The Command key on macOS, the Windows key on Windows.
+        meta: bool,
+    }
+
+    record wheel-event {
+        at: pointer,
+        /// How far to scroll, in canvas pixels: positive `dx` to the right,
+        /// positive `dy` down, as when the wheel turns towards the user.
+        dx: f32,
+        dy: f32,
+    }
+
+    variant canvas-event {
+        /// The pointer came over a `hit` area. Carries its id.
+        enter(string),
+        /// The pointer left a `hit` area. Carries its id; it comes before
+        /// the `enter` of the next area.
+        leave(string),
+        /// A button went down.
+        press(pointer),
+        /// A button went up.
+        release(pointer),
+        /// The left or the middle button went down and up without a drag.
+        /// It follows `release`.
+        click(pointer),
+        /// The second click of a double click, after its `click`.
+        double-click(pointer),
+        /// The right button went down and up without a drag, where a page
+        /// shows a menu. It follows `release`, in place of `click`.
+        context(pointer),
+        /// The pointer moved far enough with a button held to be a drag.
+        /// Carries where the button went down.
+        drag-start(pointer),
+        /// The pointer moved during a drag. While the plugin is busy, only
+        /// the newest waits.
+        drag-move(pointer),
+        /// The button was let go after a drag, in place of `click`.
+        drag-end(pointer),
+        /// The wheel turned over the canvas. While the plugin is busy, the
+        /// turns that wait add up into one.
+        wheel(wheel-event),
+        /// The pointer moved over the canvas without a drag. Only on a
+        /// canvas drawn with `want-move`; while the plugin is busy, only
+        /// the newest waits.
+        move(pointer),
+    }
+
+    /// Something happened on a canvas of an open page. Return true when the
+    /// page changed and is to be rendered again (`pages.render` follows at
+    /// once); false when nothing else changed, for instance when the
+    /// plugin only drew the canvas again, which shows without a render. An
+    /// error goes to the plugin log; the page stays open.
+    event: func(page: page-id, canvas: u64, ev: canvas-event) -> result<bool, string>;
+}
+
+/// Check the runtime in use. A positive answer never replaces authorization.
+interface host {
+    record capability {
+        name: string,
+        supported: bool,
+        available: bool,
+        declared: bool,
+        granted: bool,
+    }
+
+    /// Unknown names return four false flags. Per-file access is checked again
+    /// on every operation, including when a feature is available.
+    capabilities: func(names: list<string>) -> list<capability>;
+}
+
+/// Recent documents the user explicitly allowed the plugin to reopen.
+interface recents {
+    use files.{file-ref};
+    /// Save a bounded, expiring record after confirmation in the host.
+    %record: func(file: file-ref) -> result<string, string>;
+    /// Recheck the grant and identity before issuing a new read-only reference.
+    reopen: func(id: string) -> result<file-ref, string>;
+    /// Forget one record and invalidate outstanding reopened references.
+    remove: func(id: string) -> result<_, string>;
+    /// Forget this plugin's history.
+    clear: func() -> result<_, string>;
+}
+
+/// Observe the active location with no access to names, paths or contents.
+interface locations {
+    record snapshot {
+        sequence: u64,
+        window: u64,
+        group: u64,
+        tab: u64,
+        location: u64,
+        kind: string,
+        reason: string,
+    }
+
+    /// Current snapshot while subscribed. Identifiers expire with the subscription.
+    current: func() -> result<snapshot, string>;
+    /// Enable with consent, returning the first snapshot. Disable with false.
+    subscribe: func(enabled: bool) -> result<snapshot, string>;
+}
+
+/// Only the tags the host lets the plugin see. Equal colours can have different ids.
+interface tags {
+    use files.{file-ref};
+    record tag {
+        id: string,
+        name: string,
+        color: string,
+    }
+    record outcome {
+        file: file-ref,
+        status: string,
+    }
+
+    /// Choose targets in the host. The host handles the clipboard and paths.
+    pick-targets: func() -> result<list<file-ref>, string>;
+    /// Read the catalogue of tags by id.
+    %list: func() -> result<list<tag>, string>;
+    /// Return the ids for each reference, in order.
+    for-files: func(files: list<file-ref>) -> result<list<list<string>>, string>;
+    /// Show the change for approval. Never replaces unrelated tags.
+    apply: func(files: list<file-ref>, tag-id: string, add: bool) -> result<list<outcome>, string>;
+}
+
+/// Metadata for an authorized file. No unrelated fields such as GPS data.
+interface media {
+    use files.{file-ref, handle};
+    record field {
+        name: string,
+        value: string,
+        source: string,
+        time-zone: string,
+    }
+
+    /// Request width, height, durationMs or dateTaken. A missing value is
+    /// empty and its source explains why. Times retain their known offset.
+    probe: func(file: file-ref, fields: list<string>) -> result<list<field>, string>;
+    /// Use a command or column handle under that call's own permission.
+    probe-handle: func(handle: handle, fields: list<string>) -> result<list<field>, string>;
+}
+
+/// Optional notifications. Page zero identifies a plugin-wide notification.
+/// Identifiers cannot be used as file references unless documented as such.
+interface workspace-events {
+    /// Kind selects the payload: location, follow, open, open-result or file.
+    /// Open arguments stay binary. Events of a closed page are discarded.
+    notify: func(page: u64, sequence: u64, kind: string, ids: list<u64>, text: list<string>, data: list<u8>) -> result<_, string>;
+}
+
 /// World for plugins compiled to a component directly, for example from Rust.
 world tessoa-plugin {
     import log;
@@ -1365,16 +2101,24 @@ world tessoa-plugin {
     import net;
     import tasks;
     import task;
+    import host;
+    import recents;
+    import locations;
+    import tags;
+    import media;
     export plugin;
     export task-runner;
     export columns;
 }
 
-/// World for plugins with pages: everything in `tessoa-plugin`, plus pages.
+/// World for plugins with pages: everything in `tessoa-plugin`, plus pages
+/// and their canvases.
 world tessoa-plugin-pages {
     include tessoa-plugin;
     import pages-host;
+    import canvas;
     export pages;
+    export canvas-events;
 }
 
 /// Web pages: what a plugin sends to the web content of its pages. A page
@@ -1390,6 +2134,15 @@ interface web-host {
     /// page that is not open, or is not a web page, drops it, and so does a
     /// larger message; the plugin log says so.
     post: func(page: page-id, data: string);
+
+    /// Queue one binary block of at most one MiB for an open web page.
+    /// Returns a temporary URL. Success means queued, not processed.
+    post-binary: func(page: page-id, task: u64, data: list<u8>) -> result<string, string>;
+    /// Reserve a single upload. Pass the URL to the page for a same-origin PUT.
+    prepare-upload: func(page: page-id, task: u64) -> result<string, string>;
+    /// Consume a block just once after the page reports a successful PUT.
+    take-binary: func(page: page-id, task: u64) -> result<list<u8>, string>;
+
 }
 
 /// Web pages: what the web content of a page sends to the plugin.
@@ -1411,6 +2164,40 @@ world tessoa-plugin-web {
     export web;
 }
 
+/// A thumbnail provider receives bounded samples, without a path or a file handle.
+/// The host only requests a thumbnail after the user chooses a provider.
+interface thumbnails {
+    record image {
+        width: u32,
+        height: u32,
+        /// Straight RGBA, row major, four bytes per pixel.
+        rgba: list<u8>,
+    }
+    /// Return none for an unsupported or incomplete file. The head contains
+    /// up to 2 MiB. The tail contains up to 256 KiB that did not fit in the head.
+    render: func(extension: string, size: u64, head: list<u8>, tail: list<u8>, max-side: u32) -> option<image>;
+}
+
+/// Use an event world to receive optional notifications. Keeping these
+/// separate lets direct binding users rebuild without adding any exports.
+world tessoa-plugin-events {
+    include tessoa-plugin;
+    export workspace-events;
+    export thumbnails;
+}
+
+world tessoa-plugin-pages-events {
+    include tessoa-plugin-pages;
+    export workspace-events;
+    export thumbnails;
+}
+
+world tessoa-plugin-web-events {
+    include tessoa-plugin-web;
+    export workspace-events;
+    export thumbnails;
+}
+
 /// Used by the JavaScript engine component only. Plugin authors never see it.
 interface script-source {
     /// The plugin's bundled JavaScript source, read by the host from the file
@@ -1420,6 +2207,6 @@ interface script-source {
 
 /// World for the JavaScript engine component.
 world tessoa-js-engine {
-    include tessoa-plugin-web;
+    include tessoa-plugin-web-events;
     import script-source;
 }

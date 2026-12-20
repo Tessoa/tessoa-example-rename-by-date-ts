@@ -197,6 +197,302 @@ Requires the `files.create` permission.
 
 Permission: `files.create`.
 
+### handoff
+
+```
+wit  handoff: func(page: u64, handle: handle) -> result<file-ref, string>
+rust tessoa_plugin_sdk::files::handoff(page: u64, handle: Handle) -> Result<FileRef, String>
+ts   tessoa.files.handoff(page: number, handle: Handle): FileRef
+```
+
+Pass a command handle to an open page of this plugin. The returned
+read-only reference expires with the page. It grants no directory access.
+
+Permission: `files.read-selected`.
+
+### relative-path
+
+```
+wit  relative-path: func(handle: handle) -> option<string>
+rust tessoa_plugin_sdk::files::relative_path(handle: Handle) -> Option<String>
+ts   tessoa.files.relativePath(handle: Handle): string | undefined
+```
+
+The file name relative to the common directory of an explicit selection,
+if the files were handed over together and the directory is unambiguous.
+
+Permission: none.
+
+### expose
+
+```
+wit  expose: func(page: u64, file: file-ref, task: u64) -> result<string, string>
+rust tessoa_plugin_sdk::files::expose(page: u64, file: FileRef, task: u64) -> Result<String, String>
+ts   tessoa.files.expose(page: number, file: FileRef, task: number): string
+```
+
+A temporary URL in the web page's own origin. Use a fresh nonzero task
+number per load. Cancel it when superseded. Never store or log the URL.
+
+Permission: `files.read-selected`.
+
+### cancel
+
+```
+wit  cancel: func(page: u64, task: u64) -> result<_, string>
+rust tessoa_plugin_sdk::files::cancel(page: u64, task: u64) -> Result<(), String>
+ts   tessoa.files.cancel(page: number, task: number): void
+```
+
+Cancel all resources and pending binary transfers of this page and task.
+
+Permission: none.
+
+### pick-read-folder
+
+```
+wit  pick-read-folder: func() -> result<read-folder, string>
+rust tessoa_plugin_sdk::files::pick_read_folder() -> Result<ReadFolder, String>
+ts   tessoa.files.pickReadFolder(): ReadFolder
+```
+
+Ask the user to select and confirm a local folder. Requires files.read-folder.
+
+Permission: `files.read-folder`.
+
+### read-folders
+
+```
+wit  read-folders: func() -> result<list<read-folder>, string>
+rust tessoa_plugin_sdk::files::read_folders() -> Result<Vec<ReadFolder>, String>
+ts   tessoa.files.readFolders(): ReadFolder[]
+```
+
+Read grants belonging to this plugin instance in this session.
+
+Permission: `files.read-folder`.
+
+### list-folder
+
+```
+wit  list-folder: func(root: u64, path: string, cursor: u64, limit: u32) -> result<folder-page, string>
+rust tessoa_plugin_sdk::files::list_folder(root: u64, path: &str, cursor: u64, limit: u32) -> Result<FolderPage, String>
+ts   tessoa.files.listFolder(root: number, path: string, cursor: number, limit: number): FolderPage
+```
+
+Begin with path "" for the root, cursor 0. Limit 0 selects 200, maximum 500.
+
+Permission: `files.read-folder`.
+
+### open-in-folder
+
+```
+wit  open-in-folder: func(root: u64, path: string) -> result<folder-file, string>
+rust tessoa_plugin_sdk::files::open_in_folder(root: u64, path: &str) -> Result<FolderFile, String>
+ts   tessoa.files.openInFolder(root: number, path: string): FolderFile
+```
+
+Open an existing file beneath a granted root. The handle is bound to the current version.
+
+Permission: `files.read-folder`.
+
+### read-in-folder
+
+```
+wit  read-in-folder: func(file: u64, offset: u64, length: u32) -> result<list<u8>, string>
+rust tessoa_plugin_sdk::files::read_in_folder(file: u64, offset: u64, length: u32) -> Result<Vec<u8>, String>
+ts   tessoa.files.readInFolder(file: number, offset: number, length: number): Uint8Array
+```
+
+Read at most 256 KiB. Changed or revoked files fail closed.
+
+Permission: `files.read-folder`.
+
+### close-in-folder
+
+```
+wit  close-in-folder: func(file: u64) -> result<_, string>
+rust tessoa_plugin_sdk::files::close_in_folder(file: u64) -> Result<(), String>
+ts   tessoa.files.closeInFolder(file: number): void
+```
+
+Permission: `files.read-folder`.
+
+### watch-folder
+
+```
+wit  watch-folder: func(root: u64, enable: bool) -> result<_, string>
+rust tessoa_plugin_sdk::files::watch_folder(root: u64, enable: bool) -> Result<(), String>
+ts   tessoa.files.watchFolder(root: number, enable: boolean): void
+```
+
+Ask for change notifications. A folder-changed event invalidates the whole listing.
+
+Permission: `files.read-folder`.
+
+### release-read-folder
+
+```
+wit  release-read-folder: func(root: u64) -> result<_, string>
+rust tessoa_plugin_sdk::files::release_read_folder(root: u64) -> Result<(), String>
+ts   tessoa.files.releaseReadFolder(root: number): void
+```
+
+Revoke the grant and discard its open files, cursors, watch and index.
+
+Permission: `files.read-folder`.
+
+### start-index
+
+```
+wit  start-index: func(root: u64) -> result<_, string>
+rust tessoa_plugin_sdk::files::start_index(root: u64) -> Result<(), String>
+ts   tessoa.files.startIndex(root: number): void
+```
+
+Start a user-visible background metadata scan. Also requires files.index-folder.
+
+Permission: `files.index-folder`.
+
+### control-index
+
+```
+wit  control-index: func(root: u64, action: string) -> result<_, string>
+rust tessoa_plugin_sdk::files::control_index(root: u64, action: &str) -> Result<(), String>
+ts   tessoa.files.controlIndex(root: number, action: string): void
+```
+
+Pause, resume or cancel this plugin's scan. Actions are "pause", "resume" and "cancel".
+
+Permission: `files.index-folder`.
+
+### index-page-at
+
+```
+wit  index-page-at: func(root: u64, version: u64, start: u32, limit: u32) -> result<index-page, string>
+rust tessoa_plugin_sdk::files::index_page_at(root: u64, version: u64, start: u32, limit: u32) -> Result<IndexPage, String>
+ts   tessoa.files.indexPageAt(root: number, version: number, start: number, limit: number): IndexPage
+```
+
+Request version 0 for the latest snapshot. Pass its version and next offset to continue.
+
+Permission: `files.index-folder`.
+
+### cache-enable
+
+```
+wit  cache-enable: func() -> result<_, string>
+rust tessoa_plugin_sdk::files::cache_enable() -> Result<(), String>
+ts   tessoa.files.cacheEnable(): void
+```
+
+Ask to enable a private, discardable cache for this installation. Requires files.cache.
+
+Permission: `files.cache`.
+
+### cache-get
+
+```
+wit  cache-get: func(sources: list<file-ref>, key: string) -> result<option<list<u8>>, string>
+rust tessoa_plugin_sdk::files::cache_get(sources: &[FileRef], key: &str) -> Result<Option<Vec<u8>>, String>
+ts   tessoa.files.cacheGet(sources: FileRef[], key: string): Uint8Array | undefined
+```
+
+Include all input file references and a parser version in the key. A miss returns none.
+
+Permission: `files.cache`.
+
+### cache-put
+
+```
+wit  cache-put: func(sources: list<file-ref>, key: string, data: list<u8>) -> result<_, string>
+rust tessoa_plugin_sdk::files::cache_put(sources: &[FileRef], key: &str, data: &[u8]) -> Result<(), String>
+ts   tessoa.files.cachePut(sources: FileRef[], key: string, data: Uint8Array): void
+```
+
+Only store reproducible results. Up to 8 MiB per entry, 256 MiB per plugin.
+
+Permission: `files.cache`.
+
+### cache-clear
+
+```
+wit  cache-clear: func() -> result<_, string>
+rust tessoa_plugin_sdk::files::cache_clear() -> Result<(), String>
+ts   tessoa.files.cacheClear(): void
+```
+
+Disable this plugin's cache and discard all its entries.
+
+Permission: `files.cache`.
+
+### create-folders
+
+```
+wit  create-folders: func(folder: folder, paths: list<string>) -> result<list<folder-result>, string>
+rust tessoa_plugin_sdk::files::create_folders(folder: Folder, paths: &[String]) -> Result<Vec<FolderResult>, String>
+ts   tessoa.files.createFolders(folder: Folder, paths: string[]): FolderResult[]
+```
+
+Preview the plan in tessoa, then create empty folders below the picked
+destination if the user agrees. No files or placeholders are created.
+
+Permission: `files.create`.
+
+### create-writer
+
+```
+wit  create-writer: func(folder: folder, path: string) -> result<u64, string>
+rust tessoa_plugin_sdk::files::create_writer(folder: Folder, path: &str) -> Result<u64, String>
+ts   tessoa.files.createWriter(folder: Folder, path: string): number
+```
+
+Start a new file under a picked destination. This never replaces a file.
+
+Permission: `files.create`.
+
+### append-writer
+
+```
+wit  append-writer: func(writer: u64, data: list<u8>) -> result<u64, string>
+rust tessoa_plugin_sdk::files::append_writer(writer: u64, data: &[u8]) -> Result<u64, String>
+ts   tessoa.files.appendWriter(writer: number, data: Uint8Array): number
+```
+
+Append one chunk of at most one MiB in order. Returns the total bytes.
+
+Permission: `files.create`.
+
+### finish-writer
+
+```
+wit  finish-writer: func(writer: u64) -> result<file-ref, string>
+rust tessoa_plugin_sdk::files::finish_writer(writer: u64) -> Result<FileRef, String>
+ts   tessoa.files.finishWriter(writer: number): FileRef
+```
+
+Publish the completed file and return its reference.
+
+Permission: `files.create`.
+
+### cancel-writer
+
+```
+wit  cancel-writer: func(writer: u64) -> result<_, string>
+rust tessoa_plugin_sdk::files::cancel_writer(writer: u64) -> Result<(), String>
+ts   tessoa.files.cancelWriter(writer: number): void
+```
+
+Drop an unfinished file, even if no chunks have arrived.
+
+Permission: `files.create`.
+
+TypeScript also has:
+
+```
+tessoa.files.saveAs(folder: Folder, path: string, data: Uint8Array | string): FileRef
+```
+
 ## Types
 
 ### handle
@@ -277,3 +573,69 @@ What `create-file` did.
 |---|---|---|
 | `created` | `file-ref` | Created. Carries a reference to the new file, whose name has a number added when the user chose to keep both. |
 | `skipped` | `string` | Not created: the user chose to skip it because a file of that name exists. Carries the reason. |
+
+### read-folder
+
+Record; Rust `ReadFolder`, TypeScript `ReadFolder`.
+
+A separate, session-only, read-only folder chosen in the host.
+Its id cannot be used for creation, or in place of a file reference.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | `u64` |  |
+| `name` | `string` |  |
+
+### folder-entry
+
+Record; Rust `FolderEntry`, TypeScript `FolderEntry`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | `string` | Relative to the chosen root, with forward slashes. |
+| `is-dir` | `bool` |  |
+| `size` | `u64` |  |
+| `modified-ms` | `s64` |  |
+
+### folder-page
+
+Record; Rust `FolderPage`, TypeScript `FolderPage`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `entries` | `list<folder-entry>` |  |
+| `next` | `u64` | Opaque cursor. Zero means there is no next page. |
+| `skipped` | `u32` |  |
+
+### folder-file
+
+Record; Rust `FolderFile`, TypeScript `FolderFile`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | `u64` | Only read-in-folder and close-in-folder accept this id. |
+| `size` | `u64` |  |
+| `revision` | `string` |  |
+
+### index-page
+
+Record; Rust `IndexPage`, TypeScript `IndexPage`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | `string` |  |
+| `version` | `u64` |  |
+| `scanned` | `u32` |  |
+| `skipped` | `u32` |  |
+| `failed` | `u32` |  |
+| `entries` | `list<folder-entry>` |  |
+| `next` | `u32` | Offset for the next page, zero at the end. |
+
+### folder-result
+
+Record; Rust `FolderResult`, TypeScript `FolderResult`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | `string` |  |
+| `status` | `string` |  |

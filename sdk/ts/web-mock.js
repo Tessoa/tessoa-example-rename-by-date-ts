@@ -49,9 +49,64 @@ const THEMES = {
   },
 };
 
+const MAX_READ_CHUNK = 8 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 1024 * 1024;
+const INSTALL_KEY = "mock";
+const LIFECYCLE_REASONS = new Set(["ready", "visible", "hidden", "suspending", "resumed", "pressure"]);
+const LIFECYCLE_CAUSES = new Set(["initial", "reload", "capacity", "browser-crash", "renderer-crash"]);
+
 const pluginListeners = new Set();
 const hostListeners = new Set();
-let env = { theme: THEMES.light, language: "en", scale: 1 };
+const registeredResources = new Map();
+const uploadSlots = new Map();
+const uploadByTask = new Map();
+let nextResourceId = 1;
+let nextUploadId = 1;
+let lifecycleInstanceNum = 1;
+let env = {
+  theme: THEMES.light,
+  language: "en",
+  scale: 1,
+  lifecycle: { reason: "ready", cause: "initial", instance: `${INSTALL_KEY}-1` },
+};
+
+function abortError(reason) {
+  if (reason instanceof Error) return reason;
+  const message = reason !== undefined ? String(reason) : "The operation was aborted.";
+  if (typeof DOMException === "function") return new DOMException(message, "AbortError");
+  return Object.assign(new Error(message), { name: "AbortError" });
+}
+
+function toUint8Array(data, allowString) {
+  if (allowString && typeof data === "string") return new TextEncoder().encode(data);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+  if (ArrayBuffer.isView(data)) {
+    const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    return new Uint8Array(view);
+  }
+  throw new TypeError(allowString ? "expected Uint8Array, ArrayBuffer, ArrayBufferView or string" : "expected ArrayBuffer or ArrayBufferView");
+}
+
+function waitWithSignal(delayMs, signal) {
+  if (signal && signal.aborted) return Promise.reject(abortError(signal.reason));
+  const ms = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(abortError(signal.reason));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function later(f) {
   setTimeout(f, 0);
@@ -281,6 +336,17 @@ export const mock = {
   files: [],
   /** Every message the page sent to the plugin, in order. */
   sent: [],
+  /** Set true to simulate a preview tab instead of a standalone page. */
+  preview: false,
+  playbackKeys: null,
+  /** Document instances that asked for the default preview. */
+  previewFallbacks: [],
+  previewToolbar: { buttons: [], status: "" },
+  clickPreviewButton(id) {
+    if (!mock.preview || !mock.previewToolbar.buttons.some(b => b.id === id && !b.disabled)) return false;
+    toHost("preview-action", { instance: env.lifecycle.instance, id });
+    return true;
+  },
   /** Errands of your own, by name, in place of the ones above: (args) => value. */
   errands: {},
   /** Plays the plugin: a message the page sent with tessoa.send. */
@@ -316,6 +382,91 @@ export const mock = {
     window.dispatchEvent(new CustomEvent("tessoa:language", { detail: env.language }));
     toHost("language", { language: env.language });
   },
+  /** Artificial delay in ms for mock resource reads and uploads; useful for testing AbortSignal. */
+  resourceDelayMs: 0,
+  /**
+   * Register in-memory bytes under a fake URL for this installation.
+   * Accepts a Uint8Array, ArrayBuffer, ArrayBufferView or UTF-8 string.
+   */
+  registerResource(data, options) {
+    const bytes = toUint8Array(data, true);
+    const url = options && typeof options.url === "string" && options.url ? options.url : `tessoa-mock://resource/${nextResourceId++}`;
+    registeredResources.set(url, bytes);
+    return url;
+  },
+  /** Remove a previously registered in-memory resource URL. */
+  unregisterResource(url) {
+    return registeredResources.delete(String(url));
+  },
+  /**
+   * Reserve a single-use fake upload URL for this installation.
+   * Retrieve the uploaded bytes once with `mock.takeUpload(urlOrTask)`.
+   */
+  prepareUpload(options) {
+    const opts = options || {};
+    const url = typeof opts.url === "string" && opts.url ? opts.url : `tessoa-mock://upload/${nextUploadId++}`;
+    const slot = { url, task: opts.task, bytes: null, uploaded: false, taken: false };
+    uploadSlots.set(url, slot);
+    if (opts.task !== undefined) uploadByTask.set(opts.task, slot);
+    return url;
+  },
+  /** Consume and return the uploaded bytes once, or null if not uploaded or already taken. */
+  takeUpload(urlOrTask) {
+    const slot = uploadSlots.get(urlOrTask) || uploadByTask.get(urlOrTask);
+    if (!slot || !slot.uploaded || slot.taken) return null;
+    slot.taken = true;
+    const out = slot.bytes;
+    slot.bytes = null;
+    return out;
+  },
+  /**
+   * Register binary data under a fake resource URL and post a binary JSON
+   * envelope to the page (default `type: "tessoa.binary"`).
+   */
+  postBinary(data, envelope) {
+    const bytes = toUint8Array(data, true);
+    const envOpts = envelope || {};
+    const url = this.registerResource(bytes, typeof envOpts.url === "string" && envOpts.url ? { url: envOpts.url } : undefined);
+    const msg = Object.assign({ type: "tessoa.binary", size: bytes.byteLength }, envOpts, { url });
+    this.post(msg);
+    return { url, size: bytes.byteLength };
+  },
+  /** Clear all registered in-memory resources and reserved uploads for this installation. */
+  resetResources() {
+    registeredResources.clear();
+    uploadSlots.clear();
+    uploadByTask.clear();
+    this.resourceDelayMs = 0;
+  },
+  /** Update the lifecycle snapshot and dispatch `tessoa:lifecycle` on `window`. */
+  setLifecycle(update) {
+    if (!update || typeof update !== "object") {
+      throw new TypeError("mock.setLifecycle: pass { reason, cause?, instance? }");
+    }
+    const reason = update.reason;
+    if (!LIFECYCLE_REASONS.has(reason)) {
+      throw new TypeError(`mock.setLifecycle: invalid reason ${JSON.stringify(reason)}`);
+    }
+    const cause = update.cause === undefined ? env.lifecycle.cause : update.cause;
+    if (!LIFECYCLE_CAUSES.has(cause)) {
+      throw new TypeError(`mock.setLifecycle: invalid cause ${JSON.stringify(cause)}`);
+    }
+    let instance;
+    if (typeof update.instance === "string" && update.instance.length > 0) {
+      instance = update.instance;
+    } else if (reason === "ready" && cause !== "initial") {
+      lifecycleInstanceNum += 1;
+      instance = `${INSTALL_KEY}-${lifecycleInstanceNum}`;
+    } else {
+      instance = env.lifecycle.instance;
+    }
+    if (instance !== env.lifecycle.instance) mock.previewToolbar = { buttons: [], status: "" };
+    env.lifecycle = { reason, cause, instance };
+    const snap = copy(env.lifecycle);
+    window.dispatchEvent(new CustomEvent("tessoa:lifecycle", { detail: snap }));
+    toHost("lifecycle", { lifecycle: snap });
+    return snap;
+  },
   /** Change the scale tessoa reports. */
   setScale(scale) {
     env.scale = Number(scale);
@@ -349,12 +500,18 @@ function install() {
         pluginListeners.add(f);
         return () => pluginListeners.delete(f);
       },
-      info: Object.freeze({ plugin: "mock", kind: "mock", dev: true }),
+      info: Object.freeze({ plugin: "mock", kind: "mock", dev: true, get preview() { return mock.preview; }, previewToolbar: true }),
       request(op, fields) {
         const f = fields || {};
         if (op === "menu") drawMenu(f.req, f.x, f.y, f.items || []);
         else if (op === "tip") drawTip(f.rect, f.text);
         else if (op === "tip-hide") hideTip();
+        else if (op === "preview-toolbar" && mock.preview && f.instance === env.lifecycle.instance) {
+          mock.previewToolbar = copy({ buttons:f.buttons, status:f.status });
+        }
+        else if (op === "preview-unsupported" && mock.preview && f.instance === env.lifecycle.instance) {
+          mock.previewFallbacks.push(f.instance);
+        }
         else if (op === "log") (console[f.level === "debug" ? "debug" : f.level] || console.log)(`[tessoa log] ${f.text}`);
         else if (op === "focus-out" && document.activeElement instanceof HTMLElement) document.activeElement.blur();
       },
@@ -371,6 +528,68 @@ function install() {
       get scale() {
         return env.scale;
       },
+      get playbackKeys() { return mock.playbackKeys; },
+      get lifecycle() {
+        return Object.freeze(copy(env.lifecycle));
+      },
+      resources: Object.freeze({
+        async read(url, options) {
+          if (typeof url !== "string" || !url) {
+            throw new TypeError("tessoaHost.resources.read: url must be a non-empty string");
+          }
+          const opts = options || {};
+          const offset = opts.offset === undefined ? 0 : opts.offset;
+          if (!Number.isInteger(offset) || offset < 0) {
+            throw new RangeError("tessoaHost.resources.read: offset must be a non-negative integer");
+          }
+          if (opts.length !== undefined) {
+            if (!Number.isInteger(opts.length) || opts.length < 0) {
+              throw new RangeError("tessoaHost.resources.read: length must be a non-negative integer");
+            }
+            if (opts.length > MAX_READ_CHUNK) {
+              throw Object.assign(new RangeError(`tessoaHost.resources.read: length exceeds ${MAX_READ_CHUNK} bytes (8 MiB)`), {
+                kind: "too-large",
+              });
+            }
+          }
+          await waitWithSignal(mock.resourceDelayMs, opts.signal);
+          const data = registeredResources.get(url);
+          if (!data) {
+            throw Object.assign(new Error(`tessoaHost.resources.read: unknown mock resource ${JSON.stringify(url)}`), { kind: "not-found" });
+          }
+          if (offset >= data.byteLength) return new ArrayBuffer(0);
+          const remaining = data.byteLength - offset;
+          const len = opts.length === undefined ? Math.min(remaining, MAX_READ_CHUNK) : Math.min(remaining, opts.length);
+          const slice = data.subarray(offset, offset + len);
+          return slice.slice().buffer;
+        },
+        async upload(url, bytes, options) {
+          if (typeof url !== "string" || !url) {
+            throw new TypeError("tessoaHost.resources.upload: url must be a non-empty string");
+          }
+          const copyBytes = toUint8Array(bytes, false);
+          if (copyBytes.byteLength > MAX_UPLOAD_BYTES) {
+            throw Object.assign(new RangeError(`tessoaHost.resources.upload: payload exceeds ${MAX_UPLOAD_BYTES} bytes (1 MiB)`), {
+              kind: "too-large",
+            });
+          }
+          const opts = options || {};
+          await waitWithSignal(mock.resourceDelayMs, opts.signal);
+          const slot = uploadSlots.get(url);
+          if (!slot) {
+            throw Object.assign(new Error(`tessoaHost.resources.upload: unknown mock upload URL ${JSON.stringify(url)}`), {
+              kind: "not-found",
+            });
+          }
+          if (slot.uploaded || slot.taken) {
+            throw Object.assign(new Error(`tessoaHost.resources.upload: upload URL ${JSON.stringify(url)} was already used`), {
+              kind: "already-used",
+            });
+          }
+          slot.bytes = copyBytes;
+          slot.uploaded = true;
+        },
+      }),
     }),
   });
 }

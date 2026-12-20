@@ -44,8 +44,9 @@
 //! ```
 //!
 //! The modules [`log`], [`ui`], [`files`], [`refs`], [`storage`],
-//! [`clipboard`], [`settings`], [`images`], [`net`], [`tasks`] and [`task`],
-//! and `pages_host` with the `pages` feature, are the host interface with
+//! [`clipboard`], [`settings`], [`images`], [`net`], [`tasks`], [`task`],
+//! [`host`], [`recents`], [`locations`], [`tags`] and [`media`], and
+//! `pages_host` with the `pages` feature, are the host interface with
 //! Rust-friendly signatures. The generated bindings they wrap are available
 //! as [`raw`] for anything the wrappers do not cover.
 //!
@@ -76,7 +77,7 @@ pub mod bindings {
     #[cfg(not(feature = "pages"))]
     wit_bindgen::generate!({
         path: "../wit",
-        world: "tessoa-plugin",
+        world: "tessoa-plugin-events",
         pub_export_macro: true,
         default_bindings_module: "tessoa_plugin_sdk::bindings",
         export_macro_name: "export_plugin",
@@ -86,7 +87,7 @@ pub mod bindings {
     #[cfg(all(feature = "pages", not(feature = "web")))]
     wit_bindgen::generate!({
         path: "../wit",
-        world: "tessoa-plugin-pages",
+        world: "tessoa-plugin-pages-events",
         pub_export_macro: true,
         default_bindings_module: "tessoa_plugin_sdk::bindings",
         export_macro_name: "export_plugin",
@@ -96,7 +97,7 @@ pub mod bindings {
     #[cfg(feature = "web")]
     wit_bindgen::generate!({
         path: "../wit",
-        world: "tessoa-plugin-web",
+        world: "tessoa-plugin-web-events",
         pub_export_macro: true,
         default_bindings_module: "tessoa_plugin_sdk::bindings",
         export_macro_name: "export_plugin",
@@ -109,16 +110,21 @@ pub mod bindings {
 /// interface.
 pub mod raw {
     #[cfg(feature = "pages")]
+    pub use crate::bindings::exports::tessoa::plugin::canvas_events;
+    #[cfg(feature = "pages")]
     pub use crate::bindings::exports::tessoa::plugin::pages;
     #[cfg(feature = "web")]
     pub use crate::bindings::exports::tessoa::plugin::web;
-    pub use crate::bindings::exports::tessoa::plugin::{columns, plugin, task_runner};
+    pub use crate::bindings::exports::tessoa::plugin::{columns, plugin, task_runner, workspace_events};
+    #[cfg(feature = "pages")]
+    pub use crate::bindings::tessoa::plugin::canvas;
     #[cfg(feature = "pages")]
     pub use crate::bindings::tessoa::plugin::pages_host;
     #[cfg(feature = "web")]
     pub use crate::bindings::tessoa::plugin::web_host;
     pub use crate::bindings::tessoa::plugin::{
-        clipboard, files, images, log, net, refs, settings, storage, task, tasks, ui,
+        clipboard, files, host, images, locations, log, media, net, recents, refs, settings, storage, tags, task,
+        tasks, ui,
     };
 }
 
@@ -128,9 +134,16 @@ pub mod pages;
 mod tree_model;
 
 pub use crate::bindings::exports::tessoa::plugin::columns::{ColumnFile, ColumnValue};
+pub use crate::bindings::exports::tessoa::plugin::thumbnails::Image as Thumbnail;
 
 /// What a plugin implements.
 pub trait Plugin {
+    /// Return straight RGBA for a visible file, or None for the normal thumbnail.
+    /// The isolated worker receives at most the first 2 MiB and last 256 KiB.
+    fn thumbnail(_extension: &str, _size: u64, _head: &[u8], _tail: &[u8], _max_side: u32) -> Option<Thumbnail> {
+        None
+    }
+
     /// Run the command with the given id, as declared in `plugin.toml`. An
     /// `Err` is written to the plugin log and shown to the user.
     fn run_command(command_id: &str) -> Result<(), String>;
@@ -147,6 +160,59 @@ pub trait Plugin {
     /// `pages::Page::event`, after this, and every page renders again.
     fn on_event(event: PluginEvent) {
         let _ = event;
+    }
+
+    /// A workspace notification delivered through `workspace-events.notify`.
+    /// For a plugin without pages, every notification arrives here; with
+    /// pages, plugin-wide notifications (`page == 0`) arrive here and in
+    /// every open page. By default open requests are declined and all
+    /// other notifications are ignored.
+    fn on_workspace_event(_page: u64, event: WorkspaceEvent) -> Result<(), String> {
+        event.decline_open()
+    }
+}
+
+/// A workspace notification delivered through `workspace-events.notify`.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum WorkspaceEvent {
+    /// The active location changed (`kind = "location"`).
+    Location { snapshot: locations::Snapshot },
+    /// A watched file changed (`kind = "file"`).
+    File {
+        file: files::FileRef,
+        reason: String,
+        revision: String,
+    },
+    /// A watched directory changed, its watch ended or its index completed.
+    Folder { root: u64, sequence: u64, kind: String },
+    /// A page's follow binding changed (`kind = "follow"`).
+    Follow {
+        file: Option<files::FileRef>,
+        reason: String,
+    },
+    /// Answer with `pages_host::answer_open` before switching documents.
+    Open { page: u64, request: u64, args: Vec<u8> },
+    /// An open request completed or was rejected (`kind = "open-result"`).
+    OpenResult { request: u64, status: String },
+    /// A notification kind this SDK version does not recognize.
+    Other {
+        sequence: u64,
+        kind: String,
+        ids: Vec<u64>,
+        text: Vec<String>,
+        data: Vec<u8>,
+    },
+}
+
+impl WorkspaceEvent {
+    /// The default page handlers never silently accept a new document.
+    fn decline_open(self) -> Result<(), String> {
+        match self {
+            #[cfg(feature = "pages")]
+            Self::Open { page, request, .. } if page != 0 => pages_host::answer_open(page, request, false),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -223,6 +289,12 @@ pub struct TaskCtx {
 }
 
 impl TaskCtx {
+    /// Make this worker pausable between batches. Wait while paused, return false on cancellation.
+    /// On an older host the caller can fall back to `cancelled()`.
+    pub fn checkpoint(&self) -> Result<bool, String> {
+        task::checkpoint()
+    }
+
     /// Report how far the task is: `done` of `total`, and a line of text for
     /// tessoa's transfer panel; `total` 0 means the total is not known.
     /// tessoa shows at most 10 reports a second and the plugin hears at most
@@ -264,17 +336,17 @@ impl TaskCtx {
 ///
 /// tessoa asks only for the files on screen, at most 64 at a time, and
 /// keeps the values until a file changes; the SDK asks [`Columns::value`]
-/// for each file in turn. The values are computed in the plugin's column
-/// worker, an instance of its own, so a slow column never holds up a page.
-/// The expression `export!` gives makes the value once per worker, which can
-/// keep what it learnt for the next files; the worker is let go after five
-/// minutes without a request and after a crash, and the next one starts
-/// afresh.
+/// for each file in turn. The values are computed in column workers,
+/// instances of their own, up to four side by side, so a slow column never
+/// holds up a page. The expression `export!` gives makes the value once per
+/// worker, which can keep what it learnt for its next files; each worker
+/// has its own, the first is let go after five minutes without work and the
+/// others sooner, and after a crash the next one starts afresh.
 ///
 /// Reading a file needs the `files.read-listed` permission: [`files::read`]
 /// with `file.handle`, which is valid during the request only.
 /// `files.read-selected` does not count here. A column cannot ask the user
-/// anything: [`ui::confirm`] answers false. A request has the limits of a
+/// anything: [`ui::confirm`] answers false. Each file has the limits of a
 /// command: 15 seconds without calling the host, 120 seconds in all.
 pub trait Columns {
     /// The value of `column` for `file`. Text longer than 1 KiB is cut, and
@@ -282,7 +354,36 @@ pub trait Columns {
     fn value(&mut self, column: &str, file: &ColumnFile) -> ColumnValue;
 }
 
+/// One field of a tuple column. Numbers come before text.
+pub enum SortKey<'a> {
+    Number(f64),
+    Text(&'a str),
+}
+
 impl ColumnValue {
+    /// One to eight independent sort keys. Invalid cells are empty.
+    pub fn sort_keys(text: &str, keys: &[SortKey<'_>]) -> Self {
+        use std::fmt::Write;
+        if !(1..=8).contains(&keys.len()) || text.len() > 1024 || text.contains('\x1f') {
+            return Self::Empty;
+        }
+        let mut raw = text.to_owned();
+        for key in keys {
+            match key {
+                SortKey::Number(n) if n.is_finite() => write!(raw, "\x1fn{n}").unwrap(),
+                SortKey::Text(s) if s.len() <= 1024 && !s.contains('\x1f') => {
+                    raw.push_str("\x1fs");
+                    raw.push_str(s);
+                }
+                _ => return Self::Empty,
+            }
+            if raw.len() > 1024 {
+                return Self::Empty;
+            }
+        }
+        Self::Text(raw)
+    }
+
     /// Text, sorted the way tessoa sorts names.
     pub fn text(text: impl Into<String>) -> ColumnValue {
         ColumnValue::Text(text.into())
@@ -340,7 +441,24 @@ macro_rules! __export {
                 }
             }
 
+            impl $crate::bindings::exports::tessoa::plugin::workspace_events::Guest for TessoaExportedPlugin {
+                fn notify(
+                    page: u64,
+                    sequence: u64,
+                    kind: String,
+                    ids: Vec<u64>,
+                    text: Vec<String>,
+                    data: Vec<u8>,
+                ) -> Result<(), String> {
+                    <$plugin as $crate::Plugin>::on_workspace_event(
+                        page,
+                        $crate::__exports::workspace_event(page, sequence, kind, ids, text, data),
+                    )
+                }
+            }
+
             $crate::__tasks!(TessoaExportedPlugin; $($tasks)*);
+            $crate::__thumbnails!(TessoaExportedPlugin, $plugin);
             $crate::__columns!(TessoaExportedPlugin; $($columns)*);
             $crate::__no_pages!(TessoaExportedPlugin);
             $crate::__no_web!(TessoaExportedPlugin);
@@ -354,6 +472,7 @@ macro_rules! __export {
             let _ = (
                 <TessoaExportedPlugin as $crate::bindings::exports::tessoa::plugin::plugin::Guest>::run_command,
                 <TessoaExportedPlugin as $crate::bindings::exports::tessoa::plugin::plugin::Guest>::on_event,
+                <TessoaExportedPlugin as $crate::bindings::exports::tessoa::plugin::workspace_events::Guest>::notify,
                 <TessoaExportedPlugin as $crate::bindings::exports::tessoa::plugin::task_runner::Guest>::run,
                 <TessoaExportedPlugin as $crate::bindings::exports::tessoa::plugin::columns::Guest>::values,
             );
@@ -369,6 +488,24 @@ macro_rules! __export {
 
 // The worker's entry point: the task of each listed kind, made anew for
 // every run. A plugin without tasks says it has none.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __thumbnails {
+    ($component:ident, $plugin:ty) => {
+        impl $crate::bindings::exports::tessoa::plugin::thumbnails::Guest for $component {
+            fn render(
+                extension: String,
+                size: u64,
+                head: Vec<u8>,
+                tail: Vec<u8>,
+                max_side: u32,
+            ) -> Option<$crate::Thumbnail> {
+                <$plugin as $crate::Plugin>::thumbnail(&extension, size, &head, &tail, max_side)
+            }
+        }
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __tasks {
@@ -421,7 +558,7 @@ pub mod __exports {
     use std::cell::RefCell;
 
     use crate::bindings::exports::tessoa::plugin::plugin::PluginEvent as WirePluginEvent;
-    use crate::{ColumnFile, ColumnValue, Columns, PluginEvent};
+    use crate::{ColumnFile, ColumnValue, Columns, PluginEvent, WorkspaceEvent, locations};
 
     /// `task-runner.run` for a kind of task the plugin does not list.
     pub fn no_task(kind: &str, known: &[&str]) -> String {
@@ -475,6 +612,61 @@ pub mod __exports {
             WirePluginEvent::SettingsChanged(ids) => PluginEvent::SettingsChanged { ids },
         }
     }
+
+    /// Translate the wire payload of `workspace-events.notify` into a
+    /// [`WorkspaceEvent`].
+    pub fn workspace_event(
+        page: u64,
+        sequence: u64,
+        kind: String,
+        ids: Vec<u64>,
+        text: Vec<String>,
+        data: Vec<u8>,
+    ) -> WorkspaceEvent {
+        match kind.as_str() {
+            "location" => WorkspaceEvent::Location {
+                snapshot: locations::Snapshot {
+                    sequence,
+                    window: ids.first().copied().unwrap_or(0),
+                    group: ids.get(1).copied().unwrap_or(0),
+                    tab: ids.get(2).copied().unwrap_or(0),
+                    location: ids.get(3).copied().unwrap_or(0),
+                    kind: text.first().cloned().unwrap_or_default(),
+                    reason: text.get(1).cloned().unwrap_or_default(),
+                },
+            },
+            "file" => WorkspaceEvent::File {
+                file: ids.first().copied().unwrap_or(0),
+                reason: text.first().cloned().unwrap_or_default(),
+                revision: text.get(1).cloned().unwrap_or_default(),
+            },
+            "folder-changed" | "folder-watch-ended" | "index-changed" => WorkspaceEvent::Folder {
+                root: ids.first().copied().unwrap_or(0),
+                sequence,
+                kind,
+            },
+            "follow" => WorkspaceEvent::Follow {
+                file: ids.first().copied().filter(|&id| id != 0),
+                reason: text.first().cloned().unwrap_or_default(),
+            },
+            "open" => WorkspaceEvent::Open {
+                page,
+                request: sequence,
+                args: data,
+            },
+            "open-result" => WorkspaceEvent::OpenResult {
+                request: sequence,
+                status: text.first().cloned().unwrap_or_default(),
+            },
+            _ => WorkspaceEvent::Other {
+                sequence,
+                kind,
+                ids,
+                text,
+                data,
+            },
+        }
+    }
 }
 
 // A plugin without pages, built where the `pages` feature is on: in a cargo
@@ -513,6 +705,16 @@ macro_rules! __no_pages {
             }
 
             fn row_ids(_page: u64, _list: String, _start: u32, _count: u32) -> Result<Vec<String>, String> {
+                Err($crate::pages::__private::no_pages())
+            }
+        }
+
+        impl $crate::bindings::exports::tessoa::plugin::canvas_events::Guest for $exports {
+            fn event(
+                _page: u64,
+                _canvas: u64,
+                _ev: $crate::bindings::exports::tessoa::plugin::canvas_events::CanvasEvent,
+            ) -> Result<bool, String> {
                 Err($crate::pages::__private::no_pages())
             }
         }
@@ -676,8 +878,84 @@ pub mod ui {
 /// folder the user picked.
 pub mod files {
     pub use crate::raw::files::{
-        CreateOutcome, Error, FileInfo, FileRef, Folder, Handle, RenameOutcome, RenameRequest,
+        CreateOutcome, Error, FileInfo, FileRef, Folder, FolderEntry, FolderFile, FolderPage, FolderResult, Handle,
+        IndexPage, ReadFolder, RenameOutcome, RenameRequest,
     };
+
+    /// Prompt for a local, read-only folder in the current session.
+    pub fn pick_read_folder() -> Result<ReadFolder, String> {
+        crate::raw::files::pick_read_folder()
+    }
+
+    /// Return this instance’s read-only grants.
+    pub fn read_folders() -> Result<Vec<ReadFolder>, String> {
+        crate::raw::files::read_folders()
+    }
+
+    /// Start at path "" and cursor 0. Pass the returned cursor with the same path to continue.
+    pub fn list_folder(root: u64, path: &str, cursor: u64, limit: u32) -> Result<FolderPage, String> {
+        crate::raw::files::list_folder(root, path, cursor, limit)
+    }
+
+    /// Open a file by its root-relative path. A changed revision requires a new handle.
+    pub fn open_in_folder(root: u64, path: &str) -> Result<FolderFile, String> {
+        crate::raw::files::open_in_folder(root, path)
+    }
+
+    /// Read up to 256 KiB from an open folder file.
+    pub fn read_in_folder(file: u64, offset: u64, length: u32) -> Result<Vec<u8>, String> {
+        crate::raw::files::read_in_folder(file, offset, length)
+    }
+
+    /// Release a folder file handle.
+    pub fn close_in_folder(file: u64) -> Result<(), String> {
+        crate::raw::files::close_in_folder(file)
+    }
+
+    /// Request or stop notifications. Handle WorkspaceEvent::Folder by refreshing the listing.
+    pub fn watch_folder(root: u64, enable: bool) -> Result<(), String> {
+        crate::raw::files::watch_folder(root, enable)
+    }
+
+    /// Revoke a read grant, including open files, cursors, watches and the index.
+    pub fn release_read_folder(root: u64) -> Result<(), String> {
+        crate::raw::files::release_read_folder(root)
+    }
+
+    /// Ask the user to start a background metadata scan.
+    pub fn start_index(root: u64) -> Result<(), String> {
+        crate::raw::files::start_index(root)
+    }
+
+    /// Use "pause", "resume" or "cancel" on an active scan.
+    pub fn control_index(root: u64, action: &str) -> Result<(), String> {
+        crate::raw::files::control_index(root, action)
+    }
+
+    /// Pass version and start 0 initially, then the returned version and next offset.
+    pub fn index_page_at(root: u64, version: u64, start: u32, limit: u32) -> Result<IndexPage, String> {
+        crate::raw::files::index_page_at(root, version, start, limit)
+    }
+
+    /// Ask the user to permit a discardable local cache for this installation.
+    pub fn cache_enable() -> Result<(), String> {
+        crate::raw::files::cache_enable()
+    }
+
+    /// Look up derived bytes against all input references and a versioned key.
+    pub fn cache_get(sources: &[FileRef], key: &str) -> Result<Option<Vec<u8>>, String> {
+        crate::raw::files::cache_get(sources, key)
+    }
+
+    /// Store at most 8 MiB of reproducible output. A record may be evicted at any time.
+    pub fn cache_put(sources: &[FileRef], key: &str, data: &[u8]) -> Result<(), String> {
+        crate::raw::files::cache_put(sources, key, data)
+    }
+
+    /// Disable the cache and request deletion of this installation’s derived data.
+    pub fn cache_clear() -> Result<(), String> {
+        crate::raw::files::cache_clear()
+    }
 
     /// The files selected when the command was triggered. In a task the
     /// command started, the same files, until the task ends.
@@ -793,6 +1071,81 @@ pub mod files {
         crate::raw::files::create_file_start(folder, path, data)
     }
 
+    /// Pass a command handle to an open page of this plugin. The returned
+    /// read-only reference expires with the page and grants no directory access.
+    pub fn handoff(page: u64, handle: Handle) -> Result<FileRef, String> {
+        crate::raw::files::handoff(page, handle)
+    }
+
+    /// The file name relative to the common directory of an explicit selection,
+    /// if the files were handed over together and the directory is unambiguous.
+    pub fn relative_path(handle: Handle) -> Option<String> {
+        crate::raw::files::relative_path(handle)
+    }
+
+    /// Expose a referenced file at a temporary URL in the web page's own origin.
+    /// Use a fresh nonzero task number per load and cancel it when superseded.
+    pub fn expose(page: u64, file: FileRef, task: u64) -> Result<String, String> {
+        crate::raw::files::expose(page, file, task)
+    }
+
+    /// Cancel all resources and pending binary transfers for this page and task.
+    pub fn cancel(page: u64, task: u64) -> Result<(), String> {
+        crate::raw::files::cancel(page, task)
+    }
+
+    /// Preview the plan in tessoa, then create empty folders below the picked
+    /// destination if the user agrees.
+    pub fn create_folders(folder: Folder, paths: &[String]) -> Result<Vec<FolderResult>, String> {
+        crate::raw::files::create_folders(folder, paths)
+    }
+
+    /// Start a new file under a picked destination. Never replaces an existing file.
+    pub fn create_writer(folder: Folder, path: &str) -> Result<u64, String> {
+        crate::raw::files::create_writer(folder, path)
+    }
+
+    /// Append one chunk of at most 1 MiB in order. Returns the total bytes written.
+    pub fn append_writer(writer: u64, data: &[u8]) -> Result<u64, String> {
+        crate::raw::files::append_writer(writer, data)
+    }
+
+    /// Publish the completed file and return its reference.
+    pub fn finish_writer(writer: u64) -> Result<FileRef, String> {
+        crate::raw::files::finish_writer(writer)
+    }
+
+    /// Drop an unfinished file, even if no chunks have arrived.
+    pub fn cancel_writer(writer: u64) -> Result<(), String> {
+        crate::raw::files::cancel_writer(writer)
+    }
+
+    /// Create a new file under a folder approved by [`pick_folder`] (or
+    /// [`pick_folder_start`]) and write `data` (including empty slices) in
+    /// 1 MiB chunks through [`create_writer`], [`append_writer`] and
+    /// [`finish_writer`]. Never replaces an existing file. Cancels the
+    /// unfinished file and returns the original error if any step fails.
+    /// Use [`create_writer`], [`append_writer`], [`finish_writer`] and
+    /// [`cancel_writer`] directly when streaming chunks incrementally.
+    /// Needs the `files.create` permission.
+    pub fn save_as(folder: Folder, path: &str, data: &[u8]) -> Result<FileRef, String> {
+        const CHUNK: usize = 1 << 20;
+        let writer = create_writer(folder, path)?;
+        for chunk in data.chunks(CHUNK) {
+            if let Err(err) = append_writer(writer, chunk) {
+                let _ = cancel_writer(writer);
+                return Err(err);
+            }
+        }
+        match finish_writer(writer) {
+            Ok(file) => Ok(file),
+            Err(err) => {
+                let _ = cancel_writer(writer);
+                Err(err)
+            }
+        }
+    }
+
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
     }
@@ -801,7 +1154,7 @@ pub mod files {
 /// Files the host keeps for the plugin, by reference.
 pub mod refs {
     pub use crate::raw::files::{Error, FileRef};
-    pub use crate::raw::refs::{RefInfo, TransferOutcome};
+    pub use crate::raw::refs::{RefInfo, RelatedFile, TransferOutcome};
 
     /// Describe references. References not issued to this plugin are left out.
     pub fn info(refs: &[FileRef]) -> Vec<RefInfo> {
@@ -866,6 +1219,51 @@ pub mod refs {
     pub fn trash(refs: &[FileRef]) -> Result<u64, Error> {
         crate::raw::refs::trash(refs)
     }
+
+    /// Ask the user for named attachments under the original document's
+    /// directory. Approval of one path never approves another path.
+    pub fn resolve_related(base: FileRef, paths: &[String]) -> Result<Vec<RelatedFile>, String> {
+        crate::raw::refs::resolve_related(base, paths)
+    }
+
+    /// Resolve a single attachment, read-only, with the same rules as
+    /// [`resolve_related`].
+    pub fn resolve_relative(base: FileRef, path: &str) -> Result<FileRef, String> {
+        crate::raw::refs::resolve_relative(base, path)
+    }
+
+    /// An opaque identity scoped to this plugin. Never a path or a grant.
+    pub fn identity(file: FileRef) -> Result<String, String> {
+        crate::raw::refs::identity(file)
+    }
+
+    /// The current version of the file, for comparison or a conditional save.
+    pub fn revision(file: FileRef) -> Result<String, String> {
+        crate::raw::refs::revision(file)
+    }
+
+    /// Start or stop receiving file change notifications while the reference is valid.
+    pub fn watch(file: FileRef, enabled: bool) -> Result<(), String> {
+        crate::raw::refs::watch(file, enabled)
+    }
+
+    /// Ask for a separate grant to replace just this file. A persistent grant
+    /// requires explicit consent, expires after 30 days and does not renew
+    /// automatically. A followed file or attachment is never writable.
+    pub fn authorize_write(file: FileRef, persist: bool) -> Result<String, String> {
+        crate::raw::refs::authorize_write(file, persist)
+    }
+
+    /// Replace the approved file only if the identity and version still match.
+    /// Returns the new revision.
+    pub fn write(file: FileRef, data: &[u8], expected_revision: &str) -> Result<String, String> {
+        crate::raw::refs::write(file, data, expected_revision)
+    }
+
+    /// Drop the permission to save this file, including across restarts.
+    pub fn revoke_write(file: FileRef) -> Result<(), String> {
+        crate::raw::refs::revoke_write(file)
+    }
 }
 
 /// The plugin's own storage: up to 1 MiB of keys and values that survive
@@ -901,6 +1299,11 @@ pub mod clipboard {
     /// Put text on the clipboard. Needs the `clipboard.write` permission.
     pub fn write_text(text: &str) -> Result<(), Error> {
         crate::raw::clipboard::write_text(text)
+    }
+
+    /// Copy a PNG image after a user action. At most 8 MiB of encoded data.
+    pub fn write_image(png: &[u8]) -> Result<(), String> {
+        crate::raw::clipboard::write_image(png)
     }
 }
 
@@ -1125,6 +1528,11 @@ pub mod tasks {
 /// What a running task reports through; [`crate::TaskCtx`] does the same.
 /// Outside a worker these do nothing, and `cancelled` is false.
 pub mod task {
+    /// Wait while paused at a safe point. Returns false if the worker was cancelled.
+    pub fn checkpoint() -> Result<bool, String> {
+        crate::raw::task::checkpoint()
+    }
+
     /// Report how far the task is; see [`crate::TaskCtx::progress`].
     pub fn progress(done: f64, total: f64, text: &str) {
         crate::raw::task::progress(done, total, text)
@@ -1136,6 +1544,103 @@ pub mod task {
     }
 }
 
+/// Check the runtime in use. A positive answer never replaces authorization.
+pub mod host {
+    pub use crate::raw::host::Capability;
+
+    /// Query runtime support, availability, declaration and grant flags for
+    /// the named capabilities. Unknown names return four false flags.
+    pub fn capabilities(names: &[String]) -> Vec<Capability> {
+        crate::raw::host::capabilities(names)
+    }
+}
+
+/// Recent documents the user explicitly allowed the plugin to reopen.
+pub mod recents {
+    pub use crate::raw::files::FileRef;
+
+    /// Save a bounded, expiring record after confirmation in the host.
+    pub fn record(file: FileRef) -> Result<String, String> {
+        crate::raw::recents::record(file)
+    }
+
+    /// Recheck the grant and identity before issuing a new read-only reference.
+    pub fn reopen(id: &str) -> Result<FileRef, String> {
+        crate::raw::recents::reopen(id)
+    }
+
+    /// Forget one record and invalidate outstanding reopened references.
+    pub fn remove(id: &str) -> Result<(), String> {
+        crate::raw::recents::remove(id)
+    }
+
+    /// Forget this plugin's history.
+    pub fn clear() -> Result<(), String> {
+        crate::raw::recents::clear()
+    }
+}
+
+/// Observe the active location with no access to names, paths or contents.
+pub mod locations {
+    pub use crate::raw::locations::Snapshot;
+
+    /// Current location snapshot while subscribed. Identifiers expire with the
+    /// subscription.
+    pub fn current() -> Result<Snapshot, String> {
+        crate::raw::locations::current()
+    }
+
+    /// Enable observation with consent, returning the first snapshot. Disable
+    /// with `false`.
+    pub fn subscribe(enabled: bool) -> Result<Snapshot, String> {
+        crate::raw::locations::subscribe(enabled)
+    }
+}
+
+/// Only the tags the host lets the plugin see. Equal colours can have different ids.
+pub mod tags {
+    pub use crate::raw::files::FileRef;
+    pub use crate::raw::tags::{Outcome, Tag};
+
+    /// Choose targets in the host. The host handles the clipboard and paths.
+    pub fn pick_targets() -> Result<Vec<FileRef>, String> {
+        crate::raw::tags::pick_targets()
+    }
+
+    /// Read the catalogue of tags by id.
+    pub fn list() -> Result<Vec<Tag>, String> {
+        crate::raw::tags::list()
+    }
+
+    /// Return the tag ids for each reference, in order.
+    pub fn for_files(files: &[FileRef]) -> Result<Vec<Vec<String>>, String> {
+        crate::raw::tags::for_files(files)
+    }
+
+    /// Show the change for approval. Never replaces unrelated tags.
+    pub fn apply(files: &[FileRef], tag_id: &str, add: bool) -> Result<Vec<Outcome>, String> {
+        crate::raw::tags::apply(files, tag_id, add)
+    }
+}
+
+/// Metadata for an authorized file. No unrelated fields such as GPS data.
+pub mod media {
+    pub use crate::raw::files::{FileRef, Handle};
+    pub use crate::raw::media::Field;
+
+    /// Request `width`, `height`, `durationMs` or `dateTaken` for a referenced
+    /// file. A missing value is empty and its source explains why.
+    pub fn probe(file: FileRef, fields: &[String]) -> Result<Vec<Field>, String> {
+        crate::raw::media::probe(file, fields)
+    }
+
+    /// Request metadata fields using a command or column handle under that
+    /// call's own permission.
+    pub fn probe_handle(handle: Handle, fields: &[String]) -> Result<Vec<Field>, String> {
+        crate::raw::media::probe_handle(handle, fields)
+    }
+}
+
 /// What the host does for a plugin's pages. Pages are rendered again after
 /// every event without asking, so most plugins only need
 /// [`open`](crate::pages_host::open) and
@@ -1143,7 +1648,7 @@ pub mod task {
 /// [`crate::pages::confirm`].
 #[cfg(feature = "pages")]
 pub mod pages_host {
-    pub use crate::pages::{FollowSource, FollowState, PageId};
+    pub use crate::pages::{FileRef, FollowSource, FollowState, PageId};
 
     /// Ask for a page to be rendered again once the current call returns.
     pub fn invalidate(page: PageId) {
@@ -1180,7 +1685,41 @@ pub mod pages_host {
     pub fn followed(page: PageId) -> Option<FollowState> {
         crate::raw::pages_host::followed(page)
     }
+
+    /// Fix a following page on one file. The host chip can restore following.
+    pub fn pin(page: PageId, file: FileRef) -> Result<(), String> {
+        crate::raw::pages_host::pin(page, file)
+    }
+
+    /// Ignore follow changes until the next deliberate selection or an explicit
+    /// resume.
+    pub fn pause_follow(page: PageId, until_selection: bool) -> Result<(), String> {
+        crate::raw::pages_host::pause_follow(page, until_selection)
+    }
+
+    /// Resume the current follow binding without changing its source.
+    pub fn resume_follow(page: PageId) -> Result<(), String> {
+        crate::raw::pages_host::resume_follow(page)
+    }
+
+    /// Send arguments to an already open page. The latest request wins.
+    /// Returns the request id, not completion of loading.
+    pub fn open_request(page: PageId, args: &[u8]) -> Result<u64, String> {
+        crate::raw::pages_host::open_request(page, args)
+    }
+
+    /// Acknowledge or reject an open request. Stale requests report superseded.
+    pub fn answer_open(page: PageId, request: u64, accepted: bool) -> Result<(), String> {
+        crate::raw::pages_host::answer_open(page, request, accepted)
+    }
 }
+
+/// Canvases: pictures a page draws with commands, which tessoa paints with
+/// its own renderer: [`canvas::Canvas`], [`canvas::Painter`] and what the
+/// user does on them, [`crate::pages::Page::canvas_event`]. Needs the SDK's
+/// `pages` feature.
+#[cfg(feature = "pages")]
+pub mod canvas;
 
 /// What a plugin sends to the web content of its web pages: pages whose
 /// `[[pages]]` entry in `plugin.toml` names a `web` file. The content answers
@@ -1196,6 +1735,22 @@ pub mod web_host {
     pub fn post(page: PageId, data: &str) {
         crate::raw::web_host::post(page, data)
     }
+
+    /// Queue one binary block of at most 1 MiB for an open web page. Returns a
+    /// temporary URL. Success means queued, not processed.
+    pub fn post_binary(page: PageId, task: u64, data: &[u8]) -> Result<String, String> {
+        crate::raw::web_host::post_binary(page, task, data)
+    }
+
+    /// Reserve a single upload. Pass the URL to the page for a same-origin PUT.
+    pub fn prepare_upload(page: PageId, task: u64) -> Result<String, String> {
+        crate::raw::web_host::prepare_upload(page, task)
+    }
+
+    /// Consume a block just once after the page reports a successful PUT.
+    pub fn take_binary(page: PageId, task: u64) -> Result<Vec<u8>, String> {
+        crate::raw::web_host::take_binary(page, task)
+    }
 }
 
 #[cfg(feature = "web")]
@@ -1208,19 +1763,21 @@ pub mod prelude {
     #[cfg(feature = "web")]
     pub use crate::web_host;
     pub use crate::{
-        ColumnFile, ColumnValue, Columns, Plugin, PluginEvent, Task, TaskCtx, clipboard, export, export_pages, files,
-        images, log, net, refs, settings, storage, task, tasks, ui,
+        ColumnFile, ColumnValue, Columns, Plugin, PluginEvent, SortKey, Task, TaskCtx, WorkspaceEvent, clipboard,
+        export, export_pages, files, host, images, locations, log, media, net, recents, refs, settings, storage, tags,
+        task, tasks, ui,
     };
     #[cfg(feature = "pages")]
-    pub use crate::{pages, pages_host};
+    pub use crate::{canvas, pages, pages_host};
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::__exports::{column_values, no_task, no_values, plugin_event};
+    use crate::__exports::{column_values, no_task, no_values, plugin_event, workspace_event};
     use crate::bindings::exports::tessoa::plugin::plugin::PluginEvent as WirePluginEvent;
+    use crate::bindings::tessoa::plugin::locations::Snapshot;
     use crate::bindings::tessoa::plugin::tasks::{TaskOutcome, TaskProgress};
-    use crate::{ColumnFile, ColumnValue, Columns, Plugin, PluginEvent, Task, TaskCtx};
+    use crate::{ColumnFile, ColumnValue, Columns, Plugin, PluginEvent, Task, TaskCtx, WorkspaceEvent};
 
     fn file(name: &str) -> ColumnFile {
         ColumnFile {
@@ -1262,6 +1819,18 @@ mod tests {
                 _ => ColumnValue::sorted_text(file.name.clone(), f64::from(self.seen)),
             }
         }
+    }
+
+    #[test]
+    fn sort_keys_preserve_label_and_order() {
+        use crate::prelude::SortKey;
+        let cell = ColumnValue::sort_keys("done", &[SortKey::Number(3.), SortKey::Text("v2")]);
+        assert!(matches!(cell, ColumnValue::Text(s) if s == "done\x1fn3\x1fsv2"));
+        assert!(matches!(ColumnValue::sort_keys("x", &[]), ColumnValue::Empty));
+        assert!(matches!(
+            ColumnValue::sort_keys("x", &[SortKey::Number(f64::NAN)]),
+            ColumnValue::Empty
+        ));
     }
 
     #[test]
@@ -1313,6 +1882,92 @@ mod tests {
             plugin_event(WirePluginEvent::SettingsChanged(vec!["format".into()])),
             PluginEvent::SettingsChanged {
                 ids: vec!["format".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn workspace_events_are_translated() {
+        assert_eq!(
+            workspace_event(
+                0,
+                9,
+                "location".into(),
+                vec![1, 2, 3, 4],
+                vec!["folder".into(), "navigate".into()],
+                Vec::new(),
+            ),
+            WorkspaceEvent::Location {
+                snapshot: Snapshot {
+                    sequence: 9,
+                    window: 1,
+                    group: 2,
+                    tab: 3,
+                    location: 4,
+                    kind: "folder".into(),
+                    reason: "navigate".into(),
+                }
+            }
+        );
+        assert_eq!(
+            workspace_event(
+                0,
+                0,
+                "file".into(),
+                vec![42],
+                vec!["modified".into(), "rev-2".into()],
+                Vec::new(),
+            ),
+            WorkspaceEvent::File {
+                file: 42,
+                reason: "modified".into(),
+                revision: "rev-2".into(),
+            }
+        );
+        assert_eq!(
+            workspace_event(3, 0, "follow".into(), vec![77], vec!["selected".into()], Vec::new()),
+            WorkspaceEvent::Follow {
+                file: Some(77),
+                reason: "selected".into(),
+            }
+        );
+        assert_eq!(
+            workspace_event(3, 0, "follow".into(), vec![0], vec!["cleared".into()], Vec::new()),
+            WorkspaceEvent::Follow {
+                file: None,
+                reason: "cleared".into(),
+            }
+        );
+        assert_eq!(
+            workspace_event(3, 12, "open".into(), Vec::new(), Vec::new(), vec![1, 2, 3]),
+            WorkspaceEvent::Open {
+                page: 3,
+                request: 12,
+                args: vec![1, 2, 3],
+            }
+        );
+        assert_eq!(
+            workspace_event(
+                0,
+                12,
+                "open-result".into(),
+                Vec::new(),
+                vec!["accepted".into()],
+                Vec::new()
+            ),
+            WorkspaceEvent::OpenResult {
+                request: 12,
+                status: "accepted".into(),
+            }
+        );
+        assert_eq!(
+            workspace_event(0, 5, "future".into(), vec![8], vec!["x".into()], vec![9]),
+            WorkspaceEvent::Other {
+                sequence: 5,
+                kind: "future".into(),
+                ids: vec![8],
+                text: vec!["x".into()],
+                data: vec![9],
             }
         );
     }

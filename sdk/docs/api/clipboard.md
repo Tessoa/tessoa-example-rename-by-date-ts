@@ -19,6 +19,18 @@ Requires the `clipboard.write` permission.
 
 Permission: `clipboard.write`.
 
+### write-image
+
+```
+wit  write-image: func(png: list<u8>) -> result<_, string>
+rust tessoa_plugin_sdk::clipboard::write_image(png: &[u8]) -> Result<(), String>
+ts   tessoa.clipboard.writeImage(png: Uint8Array): void
+```
+
+Copy a PNG after a user action. At most eight MiB of encoded data.
+
+Permission: `clipboard.write-image`.
+
 ## Types
 
 ### error

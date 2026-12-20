@@ -3,6 +3,9 @@
 // The part of @tessoa/plugin-sdk that a plugin's script imports and bundles:
 // web pages. The global `tessoa` is declared in types/tessoa.d.ts.
 
+import type { BinarySender, ManagedBinaryDelivery } from "./binary.js";
+export type { BinaryAbortSignal, BinaryHandler, BinarySender, BinarySendOptions, ManagedBinaryDelivery } from "./binary.js";
+
 /** A file the plugin was given, as the web page sees it. */
 export interface WebFile {
   ref: tessoa.files.FileRef;
@@ -14,8 +17,8 @@ export interface WebFile {
 }
 
 /** One open web page, as `defineWebPage` hands it to the definition. */
-export interface WebPage<D = Record<string, unknown>> {
-  /** The page kind, the id of its [[pages]] entry. */
+export interface WebPage<D = Record<string, unknown>> extends BinarySender {
+  /** The id of the [[pages]] or [[previews]] entry. */
   readonly kind: string;
   /** The page's id, for `tessoa.pagesHost`. */
   readonly id: tessoa.pagesHost.PageId;
@@ -63,6 +66,8 @@ export interface WebPageDefinition<D = Record<string, unknown>> {
    * it what it shows now. It already has `page.state`.
    */
   onWebReady?(page: WebPage<D>): void | Promise<void>;
+  /** Consume a managed upload. A successful return acknowledges processing. */
+  onBinary?(page: WebPage<D>, delivery: ManagedBinaryDelivery): void | Promise<void>;
   /** A message the web content sent with `tessoa.send`, parsed from JSON. */
   onMessage?(page: WebPage<D>, message: any): void | Promise<void>;
   /**
@@ -76,6 +81,17 @@ export interface WebPageDefinition<D = Record<string, unknown>> {
   title?(page: WebPage<D>): string | undefined;
   /** The page came into view, or went out of it. */
   onActivated?(page: WebPage<D>, visible: boolean): void;
+  /**
+   * An open request was sent to this already open page. Returning a boolean
+   * automatically answers the request through `tessoa.pagesHost.answerOpen`.
+   */
+  onOpenRequest?(page: WebPage<D>, args: unknown, request: number): boolean | void | Promise<boolean | void>;
+  /** File or source changed. Called before render, including on hosts without workspace events. */
+  follow?(page: WebPage<D>, update: tessoa.pagesHost.FollowState): void;
+  /** A follow selection change notification for this page. */
+  onFollowChanged?(page: WebPage<D>, change: tessoa.pages.FollowChange): void;
+  /** Result of an open request sent to this page. */
+  onOpenResult?(page: WebPage<D>, request: number, status: string): void;
   /** The page closed. */
   close?(page: WebPage<D>): void;
   /**
@@ -93,8 +109,8 @@ export interface WebPageDefinition<D = Record<string, unknown>> {
 }
 
 /**
- * Define a web page under the id of its `[[pages]]` entry, which names a
- * `web` file. Call it when the script loads, once per kind.
+ * Register a `[[pages]]` web page or `[[previews]]` renderer by id.
+ * Call it when the script loads, once per kind.
  * `defineWebPage("main", {})` serves web content that only uses the common
  * errands.
  */
@@ -111,3 +127,32 @@ export function toBase64(bytes: Uint8Array): string;
 
 /** Base64 as bytes; throws on anything that is not base64. */
 export function fromBase64(text: string): Uint8Array;
+
+/** Label plus one to eight ordered fields for a column with sortable = "tuple". */
+export declare function sortKeys(label: string, keys: readonly (string | number)[]): { text: string } | null;
+
+/** A rebindable physical shortcut local to this page or to one focused canvas. */
+export interface PageAction {
+  /** Stable across languages, versions and page instances. ASCII letters, numbers, dot, dash and underscore. */
+  id: string;
+  /** Text in the host's shortcut editor, in the user's language. */
+  title: string;
+  /** Physical key token such as "Space", "KeyM" or "Shift+ArrowLeft". Omit to start unbound. */
+  key?: string;
+  /** The key of the Image node showing the canvas. Omit for page scope. */
+  canvas?: string;
+  /** Request keyboard auto-repeat events in addition to down and up. */
+  repeat?: boolean;
+}
+export interface PageActionEvent extends Omit<tessoa.pages.KeyPress, "key"> {
+  id: string;
+  canvas?: string;
+  /** Always stop a continuous action on either up or cancel. */
+  phase: "down" | "repeat" | "up" | "cancel";
+}
+export interface ActionPageDefinition<S> extends tessoa.pages.PageDefinition<S> {
+  actions: readonly PageAction[] | ((state: S) => readonly PageAction[]);
+  onAction(state: S, event: PageActionEvent): void;
+}
+/** Define a native page with user-configurable actions. Logical keys and onKey still work. */
+export function defineActionPage<S>(kind: string, definition: ActionPageDefinition<S>): void;

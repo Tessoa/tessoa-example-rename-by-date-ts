@@ -1,7 +1,7 @@
 // The part of @tessoa/plugin-sdk that runs in a plugin's script: web pages.
 //
-// `defineWebPage(kind, definition)` defines a page whose `[[pages]]` entry
-// names a `web` file. It is written on top of `tessoa.pages.define` and is
+// `defineWebPage(kind, definition)` defines a web page or preview provider.
+// It is written on top of `tessoa.pages.define` and is
 // bundled into dist/plugin.js with the plugin's own code, so it works with
 // whatever runner the user has:
 //
@@ -27,6 +27,10 @@
 // the plugin interface from here, so the runner checks them against the
 // manifest like any other call: the web content gains nothing the plugin
 // does not already have.
+
+import { binaryChannel, binaryError } from "./binary.js";
+
+let nextBinarySession = 1;
 
 /** The page event tessoa uses for files dropped on web content. */
 export const WEB_DROP_ZONE = "tessoa.web-drop";
@@ -257,6 +261,18 @@ class WebPage {
     tessoa.webHost.post(this.id, t);
   }
 
+  postBinary(data, options) {
+    return this._binary?.postBinary(data, options) ?? Promise.reject(binaryError("unsupported"));
+  }
+
+  waitBinaryWritable(size, signal) {
+    return this._binary?.waitBinaryWritable(size, signal) ?? Promise.reject(binaryError("unsupported"));
+  }
+
+  cancelBinary() {
+    this._binary?.cancelBinary();
+  }
+
   /** The title on the page's tab, until the next one. */
   setTitle(title) {
     this._title = String(title);
@@ -283,14 +299,14 @@ function dropped(def, page, refs) {
 }
 
 /**
- * Define a web page under the id of its `[[pages]]` entry, which names a
- * `web` file. Call it when the script loads, once per kind. Every field of
+ * Register a `[[pages]]` web page or `[[previews]]` renderer by id.
+ * Call it when the script loads, once per kind. Every field of
  * `definition` may be left out; `defineWebPage("main", {})` serves web
  * content that only uses the common errands.
  */
 export function defineWebPage(kind, definition) {
   if (typeof kind !== "string" || kind === "") {
-    throw new TypeError("defineWebPage: the kind is the id of a [[pages]] entry in plugin.toml");
+    throw new TypeError("defineWebPage: the kind is the id of a [[pages]] or [[previews]] entry in plugin.toml");
   }
   const def = definition || {};
   const errands = errandsOf(def.errands);
@@ -326,10 +342,34 @@ export function defineWebPage(kind, definition) {
 
   function sdk(page, msg) {
     switch (msg.type) {
-      case "sdk.hello":
+      case "sdk.hello": {
+        page._binary?.cancelBinary(true);
+        page._binary = undefined;
+        const welcome = { type: "sdk.welcome", v: 1, page: page.id, state: page.state === undefined ? null : page.state };
+        if (msg.binary === 1 && typeof tessoa.webHost?.postBinary === "function" &&
+            typeof tessoa.webHost.prepareUpload === "function" && typeof tessoa.webHost.takeBinary === "function" &&
+            typeof tessoa.files?.cancel === "function") {
+          welcome.binary = nextBinarySession++;
+          page._binary = binaryChannel({
+            session: welcome.binary,
+            post: value => page.post(value),
+            receiver: () => typeof def.onBinary === "function" ? delivery => def.onBinary(page, delivery) : undefined,
+            host: {
+              offer: (task, bytes) => tessoa.webHost.postBinary(page.id, task, bytes),
+              prepare: task => tessoa.webHost.prepareUpload(page.id, task),
+              take: task => tessoa.webHost.takeBinary(page.id, task),
+              cancel: task => tessoa.files.cancel(page.id, task),
+            },
+          });
+        }
         page.ready = true;
-        page.post({ type: "sdk.welcome", v: 1, page: page.id, state: page.state === undefined ? null : page.state });
+        page.post(welcome);
         if (typeof def.onWebReady === "function") return def.onWebReady(page);
+        return undefined;
+      }
+      case "sdk.binary":
+      case "sdk.binary.expired":
+        page._binary?.message(msg);
         return undefined;
       case "sdk.state":
         page.state = msg.state === undefined ? null : msg.state;
@@ -373,6 +413,13 @@ export function defineWebPage(kind, definition) {
     onActivated(page, visible) {
       if (typeof def.onActivated === "function") def.onActivated(page, visible);
     },
+    onOpenRequest:
+      typeof def.onOpenRequest === "function" ? (page, args, request) => def.onOpenRequest(page, args, request) : undefined,
+    follow: typeof def.follow === "function" ? (page, update) => def.follow(page, update) : undefined,
+    onFollowChanged:
+      typeof def.onFollowChanged === "function" ? (page, change) => def.onFollowChanged(page, change) : undefined,
+    onOpenResult:
+      typeof def.onOpenResult === "function" ? (page, request, status) => def.onOpenResult(page, request, status) : undefined,
     onMessage(page, data) {
       let msg;
       try {
@@ -389,7 +436,104 @@ export function defineWebPage(kind, definition) {
       return undefined;
     },
     close(page) {
+      page._binary?.cancelBinary(true);
+      page._binary = undefined;
       if (typeof def.close === "function") def.close(page);
+    },
+  });
+}
+
+// A tuple column carries its label plus typed fields in one WIT text value.
+export function sortKeys(label, keys) {
+  const valid = s => typeof s === "string" && s.length <= 1024 && !s.includes("\x1f");
+  if (!valid(label) || !Array.isArray(keys) || keys.length < 1 || keys.length > 8) return null;
+  let raw = label;
+  for (const key of keys) {
+    if (Number.isFinite(key)) raw += "\x1fn" + key;
+    else if (valid(key)) raw += "\x1fs" + key;
+    else return null;
+  }
+  // TextEncoder is optional in script engines.
+  let bytes = 0;
+  for (const c of raw) {
+    const n = c.codePointAt(0);
+    bytes += n < 128 ? 1 : n < 2048 ? 2 : n < 65536 ? 3 : 4;
+    if (bytes > 1024) return null;
+  }
+  return { text: raw };
+}
+
+// Versioned records travel through the existing string slots. A host without
+// local actions can never match such a record as one logical keyboard key.
+const pageActionPrefix = "@tessoa.action/1\t";
+const actionId = /^[A-Za-z0-9_.-]{1,128}$/;
+const controlChars = /[\x00-\x1f\x7f-\x9f]/;
+
+function actionText(value, limit, what) {
+  if (typeof value !== "string" || !value.trim() || controlChars.test(value))
+    throw new TypeError("Invalid page action " + what);
+  let len = 0;
+  for (const c of value) {
+    const cp = c.codePointAt(0);
+    len += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+  }
+  if (len > limit) throw new TypeError("Page action " + what + " is too long");
+  return value;
+}
+
+// Keep in sync with action_key.rs and the desktop's bindable_keys! list.
+const actionCode = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|10|12)|Arrow(?:Up|Down|Left|Right)|Enter|Space|MediaPlayPause|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash)$/;
+
+function actionKeys(actions) {
+  if (!Array.isArray(actions) || actions.length > 128)
+    throw new TypeError("Expected an array of at most 128 page actions");
+  const ids = new Set();
+  const keys = new Set();
+  return actions.map(({ id, title, key, canvas, repeat }) => {
+    if (typeof id !== "string" || !actionId.test(id) || ids.has(id))
+      throw new TypeError("Invalid or duplicate page action id: " + id);
+    ids.add(id);
+    const label = actionText(title, 384, "title").trim();
+    const node = canvas === undefined ? "" : actionText(canvas, 256, "canvas");
+    const token = key === undefined ? "" : actionText(key, 96, "key");
+    if (token) {
+      const mods = token.split("+");
+      const code = mods.pop();
+      if (!actionCode.test(code) ||
+          mods.some(m => !["Ctrl","Shift","Alt","Super"].includes(m)) ||
+          new Set(mods).size !== mods.length ||
+          (mods.includes("Ctrl") && mods.includes("Shift")))
+        throw new TypeError("Invalid or reserved page action key: " + token);
+      const slot = [node, ...["Ctrl","Shift","Alt","Super"].filter(m => mods.includes(m)), code].join("\t");
+      if (keys.has(slot)) throw new TypeError("Duplicate page action key: " + token);
+      keys.add(slot);
+    }
+    if (repeat !== undefined && typeof repeat !== "boolean")
+      throw new TypeError("Invalid page action repeat flag");
+    return pageActionPrefix + [id, label, token, node, repeat ? "1" : "0"].join("\t");
+  });
+}
+
+export function defineActionPage(kind, definition) {
+  const { actions, onAction, keys, onKey, ...page } = definition;
+  if (typeof onAction !== "function") throw new TypeError("A page with actions needs onAction");
+  const fixed = typeof actions === "function" ? undefined : actionKeys(actions);
+  tessoa.pages.define(kind, {
+    ...page,
+    keys(state) {
+      const logical = typeof keys === "function" ? keys(state) : keys;
+      return [...(logical || []), ...(fixed || actionKeys(actions(state)))];
+    },
+    onKey(state, press) {
+      if (!press.key.startsWith(pageActionPrefix)) {
+        if (onKey) onKey(state, press);
+        return;
+      }
+      const fields = press.key.slice(pageActionPrefix.length).split("\t");
+      const [id, phase, canvas] = fields;
+      if (fields.length !== 3 || !actionId.test(id) || !["down","repeat","up","cancel"].includes(phase)) return;
+      const { ctrl, shift, alt, meta } = press;
+      onAction(state, { id, phase, ...(canvas ? { canvas } : {}), ctrl, shift, alt, meta });
     },
   });
 }

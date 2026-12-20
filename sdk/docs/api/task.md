@@ -35,3 +35,16 @@ Whether the task was cancelled. A worker checks between items, cleans
 up and returns.
 
 Permission: none.
+
+### checkpoint
+
+```
+wit  checkpoint: func() -> result<bool, string>
+rust tessoa_plugin_sdk::task::checkpoint() -> Result<bool, String>
+ts   tessoa.task.checkpoint(): boolean
+```
+
+Cooperate with the task island's pause and resume controls. Call between
+chunks, after releasing resources. Returns false if the task was cancelled.
+
+Permission: none.

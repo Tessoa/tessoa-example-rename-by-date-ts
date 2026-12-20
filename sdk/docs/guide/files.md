@@ -95,9 +95,132 @@ folder, writes the files with its progress, and the user can cancel it. A
 page's handler that awaits a task's end cannot pick a folder afterwards.
 `examples/hash-files-rs` saves its report this way.
 
+## File integrations
+
+Use tessoa 0.34.0 with runner and SDK 0.2.4 or later. Test support
+with `tessoa.host.capabilities` and still handle a declined or revoked
+grant. A permission in the manifest only allows asking. Prompt from a
+command or a page in response to the user's action. Tasks can work with
+existing grants. Keep ordinary file picking available on older hosts.
+
+### Viewing and thumbnails
+
+The user selects preview, default open and thumbnail providers separately
+for each file extension. Default open creates a pinned tab in tessoa.
+See [manifest.md](manifest.md) for the declarations.
+
+A script registers one synchronous renderer. This example handles files
+whose first three bytes are an RGB colour.
+
+```ts
+tessoa.thumbnails.define(({ head }) => {
+  if (head.length < 3) return
+  const rgba = new Uint8Array([head[0], head[1], head[2], 255])
+  return { width: 1, height: 1, rgba }
+})
+```
+
+In Rust implement `Plugin::thumbnail` returning `Option<Thumbnail>`.
+A fresh worker receives `extension`, file `size`, `head` (up to 2 MiB),
+`tail` (up to 256 KiB without overlap) and `maxSide` (256). Return exactly
+four straight RGBA bytes per pixel in row order, or no image if the sample
+is insufficient. The worker has no file path or interactive grants. Keep
+module initialization and rendering self-contained. Only settled, visible
+icons are requested. A failure or timeout uses the host fallback.
+
+### Folder grants and notifications
+
+```ts
+const root = tessoa.files.pickReadFolder()
+try {
+  let cursor = 0
+  do {
+    const page = tessoa.files.listFolder(root.id, "", cursor, 100)
+    for (const entry of page.entries) {
+      if (entry.isDir || !entry.path.endsWith(".swatch")) continue
+      const file = tessoa.files.openInFolder(root.id, entry.path)
+      try {
+        const header = tessoa.files.readInFolder(file.id, 0, 256)
+        // Inspect header here.
+      } finally {
+        tessoa.files.closeInFolder(file.id)
+      }
+    }
+    cursor = page.next
+  } while (cursor)
+} finally {
+  tessoa.files.releaseReadFolder(root.id)
+}
+```
+
+- Declare `files.read-folder`. The user picks and confirms an ordinary
+  local folder on a fixed Windows NTFS or ReFS volume. The host rejects
+  drive roots, protected locations, redirected paths, hard-linked files
+  and online-only placeholders. Never build a filesystem path from a name.
+- `readFolders()` lists up to eight grants for this plugin instance. The
+  root is `""`. Use the returned root-relative paths unchanged, with `/`
+  separators and at most 32 components and 1,024 characters. A folder
+  token cannot create files. A folder file handle cannot serve as a ref.
+- Request up to 500 entries (0 chooses 200). A nonzero `next` is a
+  single-use cursor for the same directory. Keep at most two cursors,
+  resume within 60 seconds and restart on `folder-changed` or
+  `cursor-expired`. Check `skipped` even for an empty page.
+- Up to 256 open handles per instance. Read at most 256 KiB at a time.
+  If the file changes, reopen it. Releasing a root discards all of its
+  handles, cursors, watches and index. Unload, restart or user revocation
+  can invalidate them at any point.
+- To keep a listing fresh, subscribe to `tessoa.files.onFolderChanged`
+  and request `watchFolder(root.id, true)` with separate consent. Events
+  contain `root`, `sequence` and `kind`. Refresh the listing on
+  `folder-changed`. Handle `folder-watch-ended` by offering manual
+  refresh. Stop via `watchFolder(root.id, false)` and call the unsubscribe
+  function returned by the listener registration. Rust receives
+  `WorkspaceEvent::Folder`.
+
+### Background metadata index
+
+Also declare `files.index-folder` and call `startIndex(root.id)`. After
+confirmation the scan appears in the transfer panel. It reads names,
+sizes and timestamps, without parsing file contents. Only one scan per
+instance can run at once. The session holds up to 100,000 entries or
+32 MiB per instance. Use `controlIndex(root.id, action)` with `"pause"`,
+`"resume"` or `"cancel"`. Resume may re-read the current directory.
+
+Call `indexPageAt(root.id, 0, 0, 200)` to see the latest status. Refresh
+on `index-changed`. While `running` or `paused`, use `scanned`, `skipped`
+and `failed` for progress. A `complete` or `partial` snapshot is sorted
+by relative path. Continue with the returned `version` and `next` until
+`next` is zero. A watched change can make the snapshot `stale`. If the
+version changed or the scan failed or was cancelled, discard the old
+pages. Ask before starting another scan. A scan is never resumed across
+a host restart.
+
+### Derived data cache
+
+Declare `files.cache`. Call `cacheEnable()` on an explicit action to ask
+for up to 30 days of local storage. Reads and writes additionally need
+`files.read-selected` and 1 to 16 durable, currently readable file refs.
+Use the same ordered list of sources and a nonempty versioned key
+(up to 128 UTF-8 bytes) for `cacheGet([ref], "palette/v1")` and
+`cachePut([ref], "palette/v1", bytes)`. Include all parser options in
+the key. A changed input causes a miss. Treat `undefined` (Rust `None`)
+as a miss and handle permission errors separately.
+
+Limit each value to 8 MiB. The host charges at least 64 KiB per record
+and evicts entries under the 256 MiB per-plugin and 1 GiB shared limits.
+Save only reproducible data. Files are unencrypted and excluded from
+settings export. `cacheClear()` disables access immediately and requests
+background deletion. Users can also revoke grants in the plugin settings.
+
+The host cannot track every byte that contributed to a result. For
+safety, releasing a durable input ref, revoking a read folder or
+removing a history grant invalidates the plugin's entire cache. Expect
+a new approval before writing again. Keep normal file access working
+even when the cache is disabled.
+
 ## What the plugin cannot do
 
-- Read a file the user did not hand to it, or list a folder.
+- Read a file or list a folder outside an explicit grant.
 - Change, overwrite or delete a file, except by asking tessoa: renaming the
   selected files in a command (`files.rename`), moving references to the
   recycle bin after tessoa asks the user (`refs.trash`), copying or moving
